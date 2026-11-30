@@ -66,6 +66,22 @@ def block_abusive_crawlers():
     return None
 
 
+# Deepest page any listing serves. OFFSET has to read and discard every row
+# before it, so /page/306752 read nearly the whole 24 GB table: scrapers asked
+# for pages like that 1,314 times in one day at 80 s each, which both occupied
+# the workers and continually flushed everyone else's data out of the cache.
+MAX_PAGE = 100
+
+
+@app.before_request
+def refuse_deep_pages():
+    """Answer too-deep page numbers without touching the database."""
+    page = (request.view_args or {}).get('page') or 1
+    if page > MAX_PAGE:
+        return 'Listings stop at page %d. Use search to find older papers.\n' % MAX_PAGE, 410
+    return None
+
+
 AUTHOR_GUARD_COOKIE = 'ax_v'
 
 

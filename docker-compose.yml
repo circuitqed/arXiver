@@ -31,6 +31,10 @@ services:
       - .env
     environment:
       - FLASK_DEBUG=0
+      # Web requests only -- the harvest in the cron container is not limited.
+      # libpq reads this, so every connection gets it. No page a person is
+      # waiting for is still useful after 15 s.
+      - PGOPTIONS=-c statement_timeout=15000
     depends_on:
       db:
         condition: service_healthy

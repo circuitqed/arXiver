@@ -8,7 +8,8 @@
 User-agent: *
 Crawl-delay: 10
 Disallow: /author/
-Disallow: /search/
+Disallow: /search
+Disallow: /page/
 Disallow: /feed/
 Disallow: /add_feed_author
 Disallow: /autocomplete/
