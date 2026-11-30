@@ -20,7 +20,8 @@ EXPOSE 5000
 # much harder than they needed to be: there was no way to see what was
 # hitting the app, or that the daily update had been refused 41 times.
 # %(D)s is request time in microseconds.
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "4", "--timeout", "120", \
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "4", "--threads", "4", "--timeout", "120", \
+     # Threads, so one slow request cannot hold up everyone else on its worker.
      "--access-logfile", "-", \
      # %(h)s is always the cloudflared container behind the tunnel, so log
      # Cloudflare's client IP header too -- without it there is no way to

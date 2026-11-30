@@ -10,26 +10,43 @@ import secrets
 
 # How stale User.last_seen may get before we spend a write refreshing it.
 LAST_SEEN_INTERVAL = datetime.timedelta(minutes=5)
-from flask import render_template, redirect, flash, session, url_for, request, g, jsonify, abort
+from urllib.parse import urlsplit
+
+import psycopg2.errors
+from flask import render_template, redirect, flash, url_for, request, g, jsonify, abort
 from flask_login import login_user, logout_user, current_user, login_required
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from arxiver import app, db, lm, ARTICLES_PER_PAGE, magiclink, harvest_state
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from arxiver import app, db, lm, feed_index, harvest_state, listing, magiclink
 
-from .forms import (LoginForm, SearchForm, FeedForm, SimpleSearchForm, EditForm,
-                    AuthorForm, MagicLinkForm)
+from .forms import AuthorForm, EditForm, FeedForm, MagicLinkForm
 from .models import *
 
 
 @app.errorhandler(404)
 def no_found_error(error):
-    return render_template('404.html'), 404
+    return render_template('404.html', title='Page not found'), 404
 
 
 @app.errorhandler(500)
 def internal_error(error):
+    # Standalone template: base.html needs the database for its navigation,
+    # and the database may be what failed.
     db.session.rollback()
-    return render_template('500.html'), 500
+    return render_template('error.html', heading='Something went wrong',
+                           detail='The error has been logged. Try again in a moment.'), 500
+
+
+@app.errorhandler(DBAPIError)
+def database_error(error):
+    if not isinstance(error.orig, psycopg2.errors.QueryCanceled):
+        app.logger.exception('database error on %s', request.path)
+        return internal_error(error)
+    db.session.rollback()
+    app.logger.warning('query timed out on %s', request.full_path)
+    return render_template('error.html', heading='That took too long',
+                           detail='The database stopped before it finished. Try again, '
+                                  'or use a more specific search.'), 503
 
 
 @lm.user_loader
@@ -75,8 +92,12 @@ MAX_PAGE = 100
 
 @app.before_request
 def refuse_deep_pages():
-    """Answer too-deep page numbers without touching the database."""
-    page = (request.view_args or {}).get('page') or 1
+    """Answer out-of-range page numbers without touching the database."""
+    page = (request.view_args or {}).get('page')
+    if page is None:
+        page = request.args.get('page', 1, type=int)
+    if page < 1:
+        abort(404)
     if page > MAX_PAGE:
         return 'Listings stop at page %d. Use search to find older papers.\n' % MAX_PAGE, 410
     return None
@@ -115,8 +136,9 @@ def guard_author_pages():
     # Cheap signed-in check: the real authentication still runs downstream.
     if 'session' in request.cookies or 'remember_token' in request.cookies:
         return None
-    referer = request.headers.get('Referer') or ''
-    if referer.startswith(request.host_url):
+    # Compare hosts, not URLs: TLS ends at Cloudflare, so this app sees its
+    # own address as http:// while browsers send an https:// Referer.
+    if urlsplit(request.headers.get('Referer') or '').netloc == request.host:
         return None
     if request.args.get('ck'):
         # Came back from the redirect still holding no cookie.
@@ -159,6 +181,13 @@ def after_request(response):
     if (response.response and response.content_type.startswith("text/html") and response.status_code == 200):
         response.response[0] = response.response[0].replace(b'__EXECUTION_TIME__', str(diff).encode())
         response.headers["content-length"] = len(response.response[0])
+    if start:
+        response.headers['Server-Timing'] = 'app;dur=%d' % diff
+    if request.endpoint == 'static' and response.status_code in (200, 304) and (
+            request.args.get('v') or request.path.startswith('/vendor/')):
+        # asset() puts a content hash in the URL and /vendor/ paths carry a
+        # version, so these never change: the browser need not ask again.
+        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     return response
 
 
@@ -174,11 +203,22 @@ def shutdown_session(exception=None):
 
 
 @app.context_processor
-def inject_user():
-    try:
-        return {'user': g.user}
-    except AttributeError:
-        return {'user': None}
+def inject_navigation():
+    """`nav_feeds()` -> [(id, name)], run only by pages that show it."""
+    def nav_feeds():
+        if not current_user.is_authenticated:
+            return []
+        return db.session.execute(
+            text("SELECT f.id, f.name FROM subscription s JOIN feed f ON f.id = s.feed_id"
+                 " WHERE s.user_id = :u ORDER BY s.id"), {'u': current_user.id}).fetchall()
+    return {'nav_feeds': nav_feeds, 'max_page': MAX_PAGE}
+
+
+def _pager(endpoint, **args):
+    """A function from page number to URL; page 1 gets the plain address."""
+    def page_url(number):
+        return url_for(endpoint, **args, **({'page': number} if number > 1 else {}))
+    return page_url
 
 
 def _allowed_to_sign_in(email):
@@ -292,168 +332,190 @@ def logout():
     return redirect(url_for('index'))
 
 
-def _estimated_article_count():
-    """The planner's row estimate for `article`: instant, vs ~1.2s to count.
-
-    Counting 3.1M rows exactly is a full index-only scan, and the homepage was
-    paying it on every request to render a last-page number. The true count
-    only moves when the harvest runs -- once a day -- and ANALYZE keeps
-    reltuples within about a percent, which is far more precision than a
-    page-number strip needs. Filtered listings (search, feeds) still count
-    exactly; those are selective and cheap.
-    """
-    row = db.session.execute(
-        text("select reltuples::bigint from pg_class where relname = 'article'")).first()
-    if row and row[0] and row[0] > 0:
-        return int(row[0])
-    return None
+def _followed():
+    return listing.followed_by(current_user.id) if current_user.is_authenticated else ()
 
 
-def _paginate_feed(feed, page):
-    """Paginate a feed's articles, counting the cheap way."""
-    pagination = feed.feed_articles().paginate(page=page, per_page=ARTICLES_PER_PAGE,
-                                               error_out=False, count=False)
-    pagination.total = feed.feed_article_count()
-    return pagination
+def _latest_page(page):
+    return render_template('latest.html', title='All of arXiv', page=listing.latest(page, _followed()),
+                           page_url=_pager('latest'), active='latest')
 
 
-def _paginate_recent(query, page):
-    """Paginate the unfiltered reverse-chronological listing without counting."""
-    pagination = query.paginate(page=page, per_page=ARTICLES_PER_PAGE,
-                                error_out=False, count=False)
-    total = _estimated_article_count()
-    if total is not None:
-        pagination.total = total
-    return pagination
+def _feed_page(f, page):
+    feed_index.ensure(f.id)
+    return render_template('feed.html', title=f.name, feed=f, page=listing.feed(f.id, page),
+                           page_url=_pager('feed', id=f.id), active=f.id,
+                           owns=f.owner_id == current_user.id,
+                           author_count=f.authors.count(), keyword_count=len(f.keywords))
 
 
-@app.route('/', methods=['GET', 'POST'])
-@app.route('/page/<int:page>', methods=['GET', 'POST'])
-@app.route('/search/<string:query>', methods=['GET', 'POST'])
-@app.route('/search/<string:query>/page/<int:page>', methods=['GET', 'POST'])
-def index(page=1, query=None):
-    articles = None
-    if request.method == 'POST':
-        return redirect(url_for('index', query=request.form['query']))
-    if query is not None:
-        articles = Article.simple_search(query)
-        articles = articles.paginate(page=page, per_page=ARTICLES_PER_PAGE, error_out=False)
-
-        return render_template('index.html', user=g.user, articles=articles)
-    if g.user is not None and not g.user.is_anonymous:
-        # Only the last subscription's articles were ever rendered, but the
-        # loop ran feed_articles() -- the expensive union-of-keywords-and-
-        # authors query -- once per subscription and discarded every result
-        # but the last. Pick the subscription first, then query once.
-        subs = list(g.user.subscriptions)
-        if subs:
-            articles = _paginate_feed(subs[-1].feed, page)
-        if not subs:
-            articles = _paginate_recent(Article.query.order_by(Article.created.desc()), page)
-    else:
-        articles = _paginate_recent(Article.query.order_by(Article.created.desc()), page)
-
-    return render_template('index.html', user=g.user, articles=articles)
+@app.route('/')
+def index():
+    """Your first feed, or everything if you have none."""
+    if current_user.is_authenticated:
+        first = (Feed.query.join(Subscription).filter(Subscription.user_id == current_user.id)
+                 .order_by(Subscription.id).first())
+        if first is not None:
+            return _feed_page(first, 1)
+    return _latest_page(1)
 
 
-@app.route('/search/advanced', methods=['GET', 'POST'])
+@app.route('/latest')
+@app.route('/latest/page/<int:page>')
+def latest(page=1):
+    return _latest_page(page)
+
+
+@app.route('/page/<int:page>')
+def old_page(page):
+    return redirect(url_for('latest', page=page), 301)
+
+
+@app.route('/search')
 def search():
-    form = SearchForm()
-    articles = None
-    if form.validate_on_submit():
-        conditions = []
-        if form.title.data != '':
-            conditions.append(Article.title.ilike('%' + form.title.data + '%'))
-        if form.keyword.data != '':
-            conditions.append(or_(Article.title.ilike('%' + form.keyword.data + '%'),
-                                  Article.abstract.ilike('%' + form.keyword.data + '%')))
-        if form.author.data != '':
-            conditions.append(Article.authors.any(Author.lastname.ilike(form.author.data + "%")))
-        if form.category.data != '':
-            for cname in form.category.data:
-                conditions.append(Category.name.ilike(cname + '%'))
-        if conditions:
-            articles = Article.query.filter(and_(*conditions))
-    return render_template('search.html', form=form, articles=articles, navsearch=SimpleSearchForm())
+    query = (request.args.get('q') or '').strip()[:200]
+    article_id = listing.id_for_arxiv_id(query)
+    if article_id is not None:
+        return redirect(url_for('article', id=article_id))
+    page = request.args.get('page', 1, type=int)
+    results = listing.search(parse_search_query(query), page, _followed())
+    return render_template('search.html', title=query or 'Search', query=query, page=results,
+                           page_url=_pager('search', q=query))
 
 
-@app.route('/article/<id>')
+@app.route('/search/<string:query>')
+@app.route('/search/<string:query>/page/<int:page>')
+def old_search(query, page=1):
+    return redirect(url_for('search', q='' if query == 'advanced' else query), 301)
+
+
+@app.route('/article/<int:id>')
 def article(id):
-    a = Article.query.filter_by(id=id).first()
-    if a is None:
-        flash('Article #' + id + ' not found.')
-        return redirect(url_for('index'))
-    print(a)
-    return render_template('article.html', article=a)
+    found = listing.papers([id], _followed(), max_authors=50)
+    if not found:
+        abort(404)
+    return render_template('article.html', title=found[0]['title'], paper=found[0])
 
 
 @app.route('/user/<nickname>')
 @login_required
 def user(nickname):
-    user = User.query.filter_by(nickname=nickname).first()
-    if user == None:
-        flash('User ' + nickname + ' not found.')
-        return redirect(url_for('index'))
-    return render_template('user.html', user=user)
+    # This page used to show any account's email address and feeds to any
+    # other account. Everything on it is your own business, so it's Settings.
+    return redirect(url_for('edit'))
 
 
-# select author_id from articlesauthors, (select article_id as aid from articlesauthors where (author_id=6)) where (author_id=aid)
 @app.route('/author/<int:id>')
 @app.route('/author/<int:id>/page/<int:page>')
 def author(id, page=1):
     author = Author.query.filter_by(id=id).first()
-    if author == None:
-        flash('Author #' + str(id) + ' not found.')
-        return redirect(url_for('index'))
-
-    author_articles = author.author_articles().paginate(
-        page=page, per_page=ARTICLES_PER_PAGE, error_out=False, count=False)
-    author_articles.total = author.article_count()
-
-    # if g.user is not None and g.user.is_authenticated():
-    #     author_form = AuthorForm(user=g.user, author=author)
-    # else:
-    #     author_form = None
-
-    return render_template('author.html', author=author, similar_authors=author.similar_authors().limit(10),
-                           articles=author_articles,
-                           collaborators=author.collaborators().limit(10))  #, author_form=author_form)
+    if author is None:
+        abort(404)
+    return render_template('author.html', title=str(author), author=author,
+                           page=listing.author(id, page, _followed()), page_url=_pager('author', id=id))
 
 
-@app.route('/autocomplete/author/<search_term>')
-def autocomplete_author(search_term):
-    similar_authors = Author.auto_complete_authors(search_term).limit(10)
-    alist = [{'id': a.id, 'forenames': a.forenames, 'lastname': a.lastname} for a in similar_authors]
-    return jsonify(authors=alist)
+@app.route('/author/<int:id>/related')
+def author_related(id):
+    """Collaborators and similar names, fetched when the reader opens them.
+
+    The collaborator count is the expensive part of an author page, and nearly
+    all author-page traffic is scrapers that never open it.
+    """
+    author = Author.query.filter_by(id=id).first()
+    if author is None:
+        abort(404)
+    return render_template('_related.html', collaborators=author.collaborators().limit(12).all(),
+                           similar=author.similar_authors().limit(12).all())
 
 
-@app.route('/add_author/<int:author_id>', methods=['GET', 'POST'])
-def add_author(author_id):
-    a = Author.query.filter(Author.id == author_id).first()
-    form = AuthorForm(user=g.user, author=a)
-    msg = "Success!"
+@app.route('/autocomplete/author')
+@login_required
+def autocomplete_author():
+    term = (request.args.get('q') or '').strip()
+    if not term:
+        return jsonify([])
+    return jsonify([{'id': a.id, 'label': '%s %s' % (a.forenames or '', a.lastname)}
+                    for a in Author.auto_complete_authors(term).limit(8)])
+
+
+@app.route('/autocomplete/keyword')
+@login_required
+def autocomplete_keyword():
+    term = (request.args.get('q') or '').strip()
+    if not term:
+        return jsonify([])
+    matches = Keyword.query.filter(Keyword.keyword.ilike(like_escape(term) + '%')).limit(8)
+    return jsonify([{'label': k.keyword} for k in matches])
+
+
+def _name_variants(author):
+    # A fixed order, so the form's choices are the same when it is submitted.
+    return [author] + author.similar_authors().order_by(Author.id).limit(15).all()
+
+
+@app.route('/follow')
+@login_required
+def follow_form():
+    """The "follow this author" form, as a fragment for the dialog."""
+    author = None
+    if request.args.get('author_id', type=int):
+        author = Author.query.filter_by(id=request.args.get('author_id', type=int)).first()
+    elif (request.args.get('name') or '').strip():
+        name = request.args['name'].strip()
+        author = (Author.query.filter(func.lower(Author.forenames + ' ' + Author.lastname) == name.lower(),
+                                      Author.lastname.ilike(like_escape(name.split()[-1]))).first())
+        if author is None:
+            match = Author.auto_complete_authors(name).first()
+            author = match and Author.query.filter_by(id=match.id).first()
+    if author is None:
+        return render_template('_follow.html', author=None)
+
+    candidates = _name_variants(author)
+    feed_id = request.args.get('feed_id', type=int)
+    feeds = g.user.feeds.order_by(Feed.id).all()
+    if feed_id is None and len(feeds) == 1:
+        feed_id = feeds[0].id
+    followed = {r[0] for r in db.session.execute(
+        text("SELECT fa.author_id FROM feedauthors fa JOIN feed f ON f.id = fa.feed_id"
+             " WHERE f.owner_id = :u AND fa.author_id = ANY(:ids)"),
+        {'u': current_user.id, 'ids': [a.id for a in candidates]})}
+    return render_template('_follow.html', author=author, candidates=candidates, feeds=feeds,
+                           feed_id=feed_id, selected=followed | {author.id},
+                           titles=listing.recent_titles([a.id for a in candidates]),
+                           form=AuthorForm(g.user, candidates))
+
+
+@app.route('/follow/<int:author_id>', methods=['POST'])
+@login_required
+def follow(author_id):
+    author = Author.query.filter_by(id=author_id).first()
+    if author is None:
+        abort(404)
+    candidates = _name_variants(author)
+    form = AuthorForm(g.user, candidates)
     if not form.validate_on_submit():
-        msg = '; '.join(list(form.errors.items()))
+        return 'Nothing was changed. Reload the page and try again.', 400
+    if not form.feeds.data:
+        return 'Choose at least one feed.', 400
 
-    # update feeds
-    for feed in Feed.query.filter(Feed.id.in_(form.feeds.data)):
-        for sa_id, sa_name in form.similar_authors.choices:
-            author = Author.query.filter(Author.id == int(sa_id)).first()
-            if author in feed.authors:
-                feed.authors.remove(author)
-        for sa_id in form.similar_authors.data:
-            author = Author.query.filter(Author.id == int(sa_id)).first()
-            feed.authors.append(author)
-        db.session.add(feed)
+    wanted = set(form.authors.data)
+    for feed_id in form.feeds.data:
+        f = _feed_for_write(feed_id)
+        current = {r[0] for r in db.session.execute(
+            text("SELECT author_id FROM feedauthors WHERE feed_id = :f AND author_id = ANY(:ids)"),
+            {'f': feed_id, 'ids': [a.id for a in candidates]})}
+        for candidate in candidates:
+            if candidate.id in wanted - current:
+                f.authors.append(candidate)
+            elif candidate.id in current - wanted:
+                f.authors.remove(candidate)
+        if wanted - current:
+            feed_index.add_authors(feed_id, wanted - current)
+        if current - wanted:
+            feed_index.prune_authors(feed_id, current - wanted)
     db.session.commit()
-
-    return msg
-
-
-@app.route('/autocomplete/keyword/<search_term>')
-def autocomplete_keyword(search_term):
-    keywords = Keyword.query.filter(Keyword.keyword.ilike(search_term + '%')).limit(10)
-    return jsonify(keywords=[{'id': k.id, 'keyword': k.keyword} for k in keywords])
+    return '', 204
 
 
 def _feed_for_write(feed_id):
@@ -476,178 +538,98 @@ def _feed_for_write(feed_id):
     return feed
 
 
-@app.route('/feed/<int:id>', methods=['GET', 'POST'])
-@app.route('/feed/<int:id>/page/<int:page>', methods=['GET', 'POST'])
-@app.route('/feed/new', methods=['GET', 'POST'])
+@app.route('/feed/new', methods=['POST'])
 @login_required
-def feed(id=None, page=1):
-    if 'edit' in request.values:
-        edit = True
-    else:
-        edit = False
+def new_feed():
+    # POST only. As a link, every prefetch or stray click made another feed,
+    # which is where the database's many empty "New Feed"s came from.
+    f = Feed(name='New feed')
+    g.user.feeds.append(f)
+    db.session.add_all([f, Subscription(subscriber=g.user, feed=f)])
+    db.session.commit()
+    return redirect(url_for('edit_feed', id=f.id))
 
-    if id is None:
-        f = Feed(name='New Feed')
-        g.user.feeds.append(f)
-        s = Subscription(subscriber=g.user, feed=f)
-        db.session.add(f)
-        db.session.add(s)
-        db.session.commit()
 
-        edit = True
-        return redirect(url_for('feed', id=f.id, edit=True))
-    else:
-        f = Feed.query.filter(Feed.id == id).first()
-        if f is None:
-            abort(404)
-        owns = f.owner_id == current_user.id
-        # The `public` column was written by the form and then never read, so
-        # every feed was visible to every signed-in account and -- worse --
-        # the Delete branch below would delete any of them. Reads now need
-        # ownership or a public feed; writes always need ownership.
-        if request.method == 'POST' and not owns:
-            abort(404)
-        if not owns and not f.public:
-            abort(404)
-        s = Subscription.query.filter(and_(Subscription.feed_id == id,
-                                           Subscription.user_id == current_user.id)).first()
+@app.route('/feed/<int:id>')
+@app.route('/feed/<int:id>/page/<int:page>')
+@login_required
+def feed(id, page=1):
+    f = Feed.query.filter_by(id=id).first()
+    if f is None or not (f.public or f.owner_id == current_user.id):
+        abort(404)
+    return _feed_page(f, page)
 
-    form = FeedForm(request.form, f, subscription=s)
 
+@app.route('/feed/<int:id>/edit', methods=['GET', 'POST'])
+@login_required
+def edit_feed(id):
+    f = _feed_for_write(id)
+    form = FeedForm(obj=f)
     if form.validate_on_submit():
-        edit = True
-        if 'Delete' in request.values:
-            if f is not None:
-                # not sure if this is necessary (and will need to revise once it's possible to share feeds)
-                for s in Subscription.query.filter(Subscription.feed_id == f.id):
-                    db.session.delete(s)
-                db.session.delete(f)
-                db.session.commit()
-                return redirect(url_for('index'))
-
-        print('validated')
-
-        f = form.populate_obj(f)
-        if s is None:
-            # An owner with no subscription row (possible for feeds whose
-            # duplicate subscription was dropped during the account merge)
-            # would otherwise 500 here.
-            s = Subscription(subscriber=current_user, feed=f)
-        s.enable_email = form.enable_email.data
-        s.email_frequency = form.email_frequency.data
-
-        db.session.add(f)
-        db.session.add(s)
+        form.populate_obj(f)
         db.session.commit()
-        flash('Feed updated.')
-        return redirect(url_for('feed', id=f.id, edit=edit))
-    else:
-        if f is not None:
-            articles = _paginate_feed(f, page)
-            if articles.total == 0: edit = True
-            if form.subscription is not None:
-                form.enable_email.data = form.subscription.enable_email
-                form.email_frequency.data = form.subscription.email_frequency
-        else:
-            articles = None
-            edit = True
-
-    if f is not None:
-        feed_authors = f.authors.order_by(Author.lastname)
-    return render_template('feed.html', feed=f, form=form, articles=articles, feed_authors=feed_authors, user=g.user,
-                           edit=edit)
+        flash('Feed saved.')
+        return redirect(url_for('feed', id=f.id))
+    return render_template('edit_feed.html', title='Edit ' + f.name, feed=f, form=form, active=f.id,
+                           feed_authors=f.authors.order_by(func.lower(Author.lastname), Author.forenames).all())
 
 
-@app.route('/add_feed_author', methods=['GET', 'POST'])
+@app.route('/feed/<int:id>/delete', methods=['POST'])
 @login_required
-def add_feed_author():
-    similar_authors = None
-    author = None
-
-    if 'query' in request.values:
-        similar_authors = Author.auto_complete_authors(request.values['query']).all()
-        names = request.values['query'].split(' ')
-        author = Author.query.filter(Author.lastname == names[-1]).filter(
-            Author.forenames == ' '.join(names[:-1])).first()
-
-    if 'author_id' in request.values:
-        author = Author.query.filter(Author.id == request.values['author_id']).first()
-        if author is not None:
-            similar_authors = author.similar_authors()
-
-    if 'feed_id' in request.values:
-        feed_id = int(request.values['feed_id'])
-    else:
-        feed_id = None
-
-    if author is None:
-        author = Author.query.filter(Author.id == similar_authors[0].id).first()
-
-    if similar_authors is None:
-        return no_found_error("Error: author not found!")
-
-    author_form = AuthorForm(user=g.user, author=author, feed_id=feed_id)
-
-    return render_template('add_feed_author.html', author=author, similar_authors=similar_authors,
-                           author_form=author_form, endpoint=request.values['endpoint'])
+def delete_feed(id):
+    f = _feed_for_write(id)
+    if not FeedForm().validate_csrf_only():
+        abort(400)
+    name = f.name
+    for s in Subscription.query.filter(Subscription.feed_id == f.id):
+        db.session.delete(s)
+    db.session.delete(f)
+    db.session.commit()
+    flash('Deleted the feed "%s".' % name)
+    return redirect(url_for('index'))
 
 
-@app.route('/delete_feed_author', methods=['POST'])
+# These three take JSON, which a cross-site form can't send.
+@app.route('/feed/<int:id>/remove_author', methods=['POST'])
 @login_required
-def delete_feed_author():
-    # print request.values['author_id']
-    # print request.values['feed_id']
-    feed = _feed_for_write(request.json.get('feed_id'))
-    author = Author.query.filter(Author.id == request.json.get('author_id')).first()
-
-    if author is None:
-        return "Error: Invalid author in delete_feed_author!", 400
-
-    if author in feed.authors:
-        feed.authors.remove(author)
-        db.session.add(feed)
+def remove_author(id):
+    f = _feed_for_write(id)
+    author = f.authors.filter(Author.id == request.json.get('author_id')).first()
+    if author is not None:
+        f.authors.remove(author)
+        feed_index.prune_authors(f.id, [author.id])
         db.session.commit()
+    return '', 204
 
-    return "Deleted author from feed."
 
-
-@app.route('/delete_feed_keyword', methods=['POST'])
+@app.route('/feed/<int:id>/remove_keyword', methods=['POST'])
 @login_required
-def delete_feed_keyword():
-    feed = _feed_for_write(request.json.get('feed_id'))
-    keyword = Keyword.query.filter(Keyword.keyword.ilike(request.json.get('keyword') or '')).first()
-
-    if keyword is None:
-        return "Error: Invalid keyword in delete_feed_keyword!", 400
-
-    if keyword in feed.keywords:
-        feed.keywords.remove(keyword)
-        db.session.add(feed)
-        db.session.commit()
-
-    return "Deleted author from feed."
+def remove_keyword(id):
+    f = _feed_for_write(id)
+    for keyword in list(f.keywords):
+        if keyword.keyword == request.json.get('keyword'):
+            f.keywords.remove(keyword)
+            feed_index.prune_keyword(f.id, keyword.keyword)
+    db.session.commit()
+    return '', 204
 
 
-@app.route('/add_feed_keyword', methods=['POST'])
+@app.route('/feed/<int:id>/add_keyword', methods=['POST'])
 @login_required
-def add_feed_keyword():
-    feed = _feed_for_write(request.json.get('feed_id'))
-    raw = (request.json.get('keyword') or '').strip()
-    if not raw:
-        return "Error: Missing keyword in add_feed_keyword!", 400
-    keyword = Keyword.query.filter(Keyword.keyword.ilike(raw)).first()
-
+def add_keyword(id):
+    f = _feed_for_write(id)
+    raw = ' '.join((request.json.get('keyword') or '').split())[:120]
+    if not parse_search_query(raw):
+        return 'Enter a word or phrase.', 400
+    keyword = Keyword.query.filter(func.lower(Keyword.keyword) == raw.lower()).first()
     if keyword is None:
         keyword = Keyword(keyword=raw)
         db.session.add(keyword)
-        db.session.commit()
-
-    if keyword not in feed.keywords:
-        feed.keywords.append(keyword)
-        db.session.add(feed)
-        db.session.commit()
-
-    return "Deleted author from feed."
+    if keyword not in f.keywords:
+        f.keywords.append(keyword)
+        feed_index.add_keyword(f.id, keyword.keyword)
+    db.session.commit()
+    return jsonify(keyword=keyword.keyword)
 
 
 @app.route('/edit', methods=['GET', 'POST'])
@@ -657,21 +639,18 @@ def edit():
     if form.validate_on_submit():
         g.user.nickname = form.nickname.data
         g.user.fullname = form.fullname.data
-        g.user.enable_email = form.enable_email.data
-        g.user.email_frequency = form.email_frequency.data
-        db.session.add(g.user)
         db.session.commit()
-        flash('Your changes have been saved.')
+        flash('Settings saved.')
         return redirect(url_for('edit'))
-    else:
+    if request.method == 'GET':
         form.nickname.data = g.user.nickname
         form.fullname.data = g.user.fullname
-    return render_template('edit.html', form=form, user=g.user)
+    return render_template('edit.html', title='Settings', form=form)
 
 
 @app.route('/about')
 def about():
-    return render_template('about.html')
+    return render_template('about.html', title='About')
 
 
 @app.route('/update')

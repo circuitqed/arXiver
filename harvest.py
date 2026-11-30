@@ -15,7 +15,7 @@ import sys
 import traceback
 
 from arxiver import app, db
-from arxiver import harvest_state
+from arxiver import feed_index, harvest_state
 from arxiver.updater import Updater
 
 
@@ -30,6 +30,7 @@ def main(argv):
         print('harvest started%s' % (' (full archive)' if update_all else ''))
         try:
             count = Updater().run(update_all=update_all)
+            feed_index.catch_up_all()
         except Exception:
             tb = traceback.format_exc()
             harvest_state.finish_slot(error=tb, logger=app.logger)

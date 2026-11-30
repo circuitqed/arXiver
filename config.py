@@ -24,7 +24,7 @@ SQLALCHEMY_TRACK_MODIFICATIONS = False
 # requests fail until it cycles. Costs one trivial round-trip per checkout.
 SQLALCHEMY_ENGINE_OPTIONS = {'pool_pre_ping': True}
 
-ARTICLES_PER_PAGE = 10
+ARTICLES_PER_PAGE = 20
 
 # administrator list
 ADMINS = ['admin@lazybrains.com']

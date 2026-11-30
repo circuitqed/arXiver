@@ -20,7 +20,11 @@ class Updater:
         if last_update is None or update_all:
             date = None
             records = arxiv.ListRecords(metadataPrefix='arXiv')
-        elif (datetime.datetime.utcnow() - last_update.date).days < 1:
+        elif datetime.datetime.utcnow() - last_update.date < datetime.timedelta(hours=12):
+            # Not a full day: the checkpoint is written when a harvest ends, a
+            # few minutes after it starts, so at the same time the next day it
+            # is always just under 24 hours old. Requiring 24 skipped every
+            # other daily harvest.
             return 0
         else:
             date = last_update.date.date()

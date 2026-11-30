@@ -1,39 +1,12 @@
 {% extends "base.html" %}
-{% block header %}
-    <h1>Edit Your Profile</h1>
-{% endblock %}
-
-{% block nav_content %}
-   {% include "subscriptions.html" %}
-{% endblock %}
-
 {% block content %}
-
-    <form action="" method="post" name="edit">
+    <div class="title"><h1>Settings</h1></div>
+    <form class="form" method="post">
         {{ form.hidden_tag() }}
-        <table>
-            <tr>
-                <td>Your fullname:</td>
-                <td>{{ form.fullname(size = 64, class_='form-control') }}</td>
-            </tr>
-            <tr>
-                <td>Your nickname:</td>
-                <td>
-                    {{ form.nickname(size = 24, class_='form-control') }}
-                    {% for error in form.errors.nickname %}
-                        <br> <span style="color: red;">[{{ error }}]</span>
-                    {% endfor %}
-                </td>
-            </tr>
-            <tr>
-                <td>Receive subscription' via email:</td>
-                <td>{{ form.enable_email() }} {{ form.email_frequency() }}</td>
-            </tr>
-            <tr></tr>
-            <tr>
-                <td></td>
-                <td><input type="submit" value="Save Changes" class="btn btn-default"></td>
-            </tr>
-        </table>
+        <p class="note">Signed in as {{ current_user.email }}</p>
+        <label>Name {{ form.fullname(autocomplete='name') }}</label>
+        <label>Nickname {{ form.nickname(maxlength=64, required=True) }}
+            {% for error in form.nickname.errors %}<span class="error">{{ error }}</span>{% endfor %}</label>
+        <button class="button">Save settings</button>
     </form>
 {% endblock %}

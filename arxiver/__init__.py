@@ -1,5 +1,9 @@
+import hashlib
 import os
-from flask import Flask, url_for, request
+import re
+
+from flask import Flask
+from markupsafe import Markup
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager
 from config import ARTICLES_PER_PAGE
@@ -16,18 +20,38 @@ lm.init_app(app)
 lm.login_message = 'Sign in to do that.'
 
 
-def url_for_other_page(page):
-    args = request.view_args.copy()
-    args['page'] = page
-    return url_for(request.endpoint, **args)
+_asset_hashes = {}
 
 
-def datetimeformat(value, format='%H:%M / %d-%m-%Y'):
-    return value.strftime(format)
+def asset(path):
+    """URL of a static file, with a content hash so it can be cached forever."""
+    if path not in _asset_hashes:
+        with open(os.path.join(app.static_folder, path), 'rb') as f:
+            _asset_hashes[path] = hashlib.sha256(f.read()).hexdigest()[:10]
+    return '/%s?v=%s' % (path, _asset_hashes[path])
 
 
-app.jinja_env.filters['datetimeformat'] = datetimeformat
-app.jinja_env.globals['url_for_other_page'] = url_for_other_page
+def _load_css():
+    """The stylesheet, inlined into every page: a few KB compressed, and it
+    saves the first visit a round trip before anything can be drawn."""
+    with open(os.path.join(app.static_folder, 'css', 'arxiver.css')) as f:
+        css = re.sub(r'/\*.*?\*/', '', f.read(), flags=re.S)
+    css = re.sub(r"url\('/([^']+)'\)", lambda m: "url('%s')" % asset(m.group(1)), css)
+    return Markup(re.sub(r'\s*\n\s*', '', css))
+
+
+def longdate(value):
+    return '%s %d %s' % (value.strftime('%A'), value.day, value.strftime('%B %Y'))
+
+
+def dashes(value):
+    """TeX's -- and --- between words, as the dashes they stand for."""
+    return re.sub(r'(?<=\w)(---?)(?=\w)', lambda m: '\u2014' if len(m.group(1)) == 3 else '\u2013', value or '')
+
+
+app.jinja_env.filters['dashes'] = dashes
+app.jinja_env.filters['longdate'] = longdate
+app.jinja_env.globals.update(asset=asset, inline_css=_load_css())
 
 if not app.debug:
     import logging

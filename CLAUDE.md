@@ -5,7 +5,8 @@ A web application for browsing, searching, and subscribing to arXiv papers. User
 ## Tech Stack
 
 - **Runtime**: Python 3.11
-- **Framework**: Flask 2.2 with SQLAlchemy 1.4
+- **Framework**: Flask 3.1 with SQLAlchemy 1.4
+- **Front end**: server-rendered Jinja, one stylesheet (inlined) and one small plain-JS file; no build step. KaTeX and STIX Two are self-hosted
 - **Database**: PostgreSQL 15 (full-text search with tsvector)
 - **Auth**: Passwordless magic links (same flow as puzzle-parlor), Flask-Login sessions
 - **Container**: Docker with docker compose
@@ -42,7 +43,8 @@ arxiver/
 │   ├── models.py            # SQLAlchemy models (Article, Author, Feed, User, etc.)
 │   ├── views.py             # Route handlers
 │   ├── forms.py             # WTForms form classes
-│   ├── apis.py              # REST API (currently disabled)
+│   ├── listing.py           # Picks and loads one page of papers; search
+│   ├── feed_index.py        # Precomputed feed membership
 │   ├── updater.py           # arXiv OAI-PMH paper fetcher
 │   ├── harvest_state.py     # Harvest claim/status (flock + JSON state)
 │   ├── magiclink.py         # Magic-link tokens, rate limits, sign-in email
@@ -195,7 +197,7 @@ Two things that will mislead you while debugging a harvest:
 
 ## Database
 
-PostgreSQL with full-text search (tsvector). ~3.18M articles, ~2.1M authors
+PostgreSQL with full-text search (tsvector). ~3.2M articles, ~2.1M authors
 and ~13.7M article-author associations; ~26 GB. `search_vector` (over
 `full_description`) is the only tsvector column, maintained by the
 `article_search_vector_trigger`.
@@ -210,26 +212,38 @@ SQLAlchemy `after_cursor_execute` hook are the two tools that found all of it.
   2.9 billion pkey lookups: seven from `index=True` sprinkled across the
   model, six on tsvector columns nothing queried, and one exact duplicate of
   another. Unused indexes are a write on every harvested row.
-- **Article lists eager-load authors.** `article.authors` is an
-  `association_proxy`, so lazily loading it cost 44 extra queries on a
-  10-article page. `lazy='selectin'` on `Article.associations` plus a joined
-  `author` backref makes it 3 queries total. The strategy lives on the
-  relationship because every listing template walks that proxy.
-- **The homepage does not count rows.** An exact `count(*)` over 3.18M rows is
-  a ~1.2s index-only scan, and it was running on every request to render a
-  last-page number for a total that changes once a day. `_paginate_recent()`
-  takes `reltuples` from `pg_class` instead. Filtered listings still count
-  exactly -- they're selective and cheap.
+- **Benchmark cold, not warm.** This is the mistake that cost the most. The
+  table is ~24 GB and cache is a fraction of that, so a reader's first visit
+  pays for disk reads (~0.6 ms each) that a benchmark run twice never sees.
+  Main's feed query read 27,000 pages: 0.3 s warm, 17 s cold. It was
+  misdiagnosed as a slow client connection because every test was warm. The
+  page's "Query time" is server time and can't include the network, so if it
+  is high, believe it. Use `EXPLAIN (ANALYZE, BUFFERS)` and look at buffers.
+- **Feeds are precomputed** in `feed_article` (schema: `ops/feed-index.sql`,
+  code and the reasons: `arxiver/feed_index.py`). Anything that changes
+  `feedauthors` or `feedkeywords` must call the matching `feed_index` function
+  in the same transaction. `feed_index.rebuild(feed_id)` repairs a feed.
+- **Search widens by date** (`listing.SEARCH_WINDOWS`) so a common word doesn't
+  mean fetching every match. It also allows only bitmap scans; otherwise the
+  planner can walk the date index and take 10 s for a rare word.
+- **Nothing counts results, and nothing goes past page 100** (`MAX_PAGE`).
+  OFFSET reads every row it skips. The old pager linked to the last page, and
+  scrapers fetched `/page/306752` and similar 1,314 times in a day at 80 s
+  each, which also flushed everyone's data out of cache.
+- **Web queries time out after 15 s** (`PGOPTIONS` on the app service). The
+  harvest is not limited.
+- **Listings load plain dicts** (`listing.papers`), with the first 8 authors
+  plus any followed ones. Don't loop over `article.authors`: some papers have
+  3,273.
+- **Links must be safe to fetch.** Pages prefetch links when you point at them,
+  so anything that changes data has to be a POST.
+- **Static files** go through `asset()`, which adds a content hash so browsers
+  cache them for a year. Files under `/vendor/` need a version in the path.
 - **Settings live in `ops/tune-postgres.sql`.** Postgres was on stock defaults;
   `random_page_cost` was 4, a spinning-disk value that costs index scans ~4x
   too high on this SSD-backed host.
 - **`pool_pre_ping` is on.** Without it a Postgres restart leaves dead
   connections in the pool and the next requests 500.
-
-Current timings (quiet database): `/about` 4ms, `/` 15ms, `/page/2` 11ms,
-`/article/<id>` 12ms, rare-term search 27ms, common-term search ~450ms. That
-last one is the deliberate tradeoff described in `simple_search` -- a RUM
-index is what would fix it.
 
 Dropping a column marks it dropped but does not return its bytes; the ~5.75 GB
 the three removed tsvector columns occupy in already-written rows needs a table

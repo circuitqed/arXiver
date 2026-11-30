@@ -1,0 +1,14 @@
+<div class="related-lists">
+    <section>
+        <h2>Collaborators</h2>
+        <ul>{% for a, papers in collaborators %}
+            <li><a href="{{ url_for('author', id=a.id) }}">{{ a }}</a> <span class="note">{{ papers }} paper{{ '' if papers == 1 else 's' }}</span></li>
+        {% else %}<li class="note">None found</li>{% endfor %}</ul>
+    </section>
+    <section>
+        <h2>Similar names</h2>
+        <ul>{% for a in similar %}
+            <li><a href="{{ url_for('author', id=a.id) }}">{{ a }}</a></li>
+        {% else %}<li class="note">None found</li>{% endfor %}</ul>
+    </section>
+</div>

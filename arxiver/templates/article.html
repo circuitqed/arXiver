@@ -1,17 +1,22 @@
 {% extends "base.html" %}
-
-{% block header %}
-<h2>{{ article.arxiv_id }} - {{ article.title }}</h2>
-{% endblock %}
-
 {% block content %}
-    <div>
-        {{ render_article(article) }}
-        <span>Created: {{ article.created }}</span>
-        <span>Updated: {{ article.updated }}</span>
+<article class="paper single">
+    <h1 data-tex>{{ paper.title|dashes }}</h1>
+    <p class="authors short" id="names">{{ author_names(paper) }}</p>
+    <button class="more" type="button" aria-expanded="false" aria-controls="names">More authors</button>
+    <div class="actions">
+        <a class="button" href="https://arxiv.org/pdf/{{ paper.arxiv_id }}">Read the PDF</a>
+        <a class="button quiet" href="https://arxiv.org/abs/{{ paper.arxiv_id }}">View on arXiv</a>
     </div>
-    <div>{{ article.abstract }}</div>
-    <div>{{ article.comments }}</div>
-    <div><a href="http://dx.doi.org/{{ article.doi }}">{{ article.doi }}</a></div>
-    <div>{{ article.journalref }}</div>
+    <p class="abstract" data-tex>{{ paper.abstract|dashes }}</p>
+    <dl>
+        <dt>arXiv ID</dt><dd>{{ paper.arxiv_id }}</dd>
+        {% if paper.categories %}<dt>Categories</dt><dd>{{ paper.categories|join(', ') }}</dd>{% endif %}
+        <dt>Submitted</dt><dd>{{ paper.created|longdate }}</dd>
+        {% if paper.updated %}<dt>Updated</dt><dd>{{ paper.updated|longdate }}</dd>{% endif %}
+        {% if paper.journalref %}<dt>Published in</dt><dd>{{ paper.journalref }}</dd>{% endif %}
+        {% if paper.doi %}<dt>DOI</dt><dd>{% for doi in paper.doi.split() %}<a href="https://doi.org/{{ doi }}">{{ doi }}</a> {% endfor %}</dd>{% endif %}
+        {% if paper.comments %}<dt>Comments</dt><dd data-tex>{{ paper.comments }}</dd>{% endif %}
+    </dl>
+</article>
 {% endblock %}

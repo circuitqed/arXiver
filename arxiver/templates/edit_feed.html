@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block content %}
+<div data-feed="{{ feed.id }}">
+    <div class="title">
+        <h1>Edit {{ feed.name }}</h1>
+        <a class="button quiet" href="{{ url_for('feed', id=feed.id) }}">View feed</a>
+    </div>
+    <form class="form" method="post">
+        {{ form.hidden_tag() }}
+        <label>Name {{ form.name(maxlength=120, required=True) }}
+            {% for error in form.name.errors %}<span class="error">{{ error }}</span>{% endfor %}</label>
+        <label class="check">{{ form.public }} <span>Anyone signed in can view this feed</span></label>
+        <button class="button">Save name and sharing</button>
+    </form>
+
+    <section class="section">
+        <h2>Keywords</h2>
+        <p class="note">A paper matches a keyword when its title, abstract or authors contain every word of it.</p>
+        <form class="adder" id="add-keyword" data-suggest="{{ url_for('autocomplete_keyword') }}">
+            <input type="text" aria-label="Keyword" placeholder="Word or phrase" autocomplete="off" maxlength="120"
+                   role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="keyword-list">
+            <button class="button">Add keyword</button>
+            <ul class="suggest" id="keyword-list" role="listbox" hidden></ul>
+            <span class="error" role="alert"></span>
+        </form>
+        <ul class="chips">
+            {% for k in feed.keywords %}
+            <li>{{ k.keyword }}<button type="button" data-remove="keyword" value="{{ k.keyword }}" aria-label="Remove {{ k.keyword }}">&times;</button></li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <section class="section">
+        <h2>Authors</h2>
+        <p class="note">Following {{ feed_authors|length }}. Their names are highlighted in the feed.</p>
+        <form class="adder" id="add-author" data-suggest="{{ url_for('autocomplete_author') }}">
+            <input type="text" aria-label="Author name" placeholder="First and last name" autocomplete="off"
+                   role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="author-list">
+            <button class="button">Add author</button>
+            <ul class="suggest" id="author-list" role="listbox" hidden></ul>
+        </form>
+        <ul class="chips">
+            {% for a in feed_authors %}
+            <li><a href="{{ url_for('author', id=a.id) }}">{{ a }}</a><button type="button" data-remove="author_id" value="{{ a.id }}" aria-label="Remove {{ a }}">&times;</button></li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <section class="section">
+        <h2>Delete this feed</h2>
+        <p class="note">This can't be undone.</p>
+        <form action="{{ url_for('delete_feed', id=feed.id) }}" method="post"
+              onsubmit="return confirm('Delete this feed and everything it follows?')">
+            {{ form.csrf_token(id='delete-token') }}
+            <button class="button danger">Delete feed</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

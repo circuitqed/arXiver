@@ -1,0 +1,36 @@
+{% if not author %}
+<h2>No author by that name</h2>
+<p class="note">Check the spelling, or pick a name from the list as you type.</p>
+<div class="row"><button class="button" type="button" data-close>Close</button></div>
+{% elif not feeds %}
+<h2>You don't have a feed yet</h2>
+<p class="note">Make one, then come back to follow {{ author }}.</p>
+<div class="row">
+    <form action="{{ url_for('new_feed') }}" method="post" onsubmit="event.stopPropagation()"><button class="button">New feed</button></form>
+    <button class="button quiet" type="button" data-close>Cancel</button>
+</div>
+{% else %}
+<form action="{{ url_for('follow', author_id=author.id) }}" method="post">
+    {{ form.csrf_token }}
+    <h2>Follow {{ author }}</h2>
+    <fieldset>
+        <legend>Feeds</legend>
+        {% for f in feeds %}
+        <label class="choice"><input type="checkbox" name="feeds" value="{{ f.id }}"{% if f.id == feed_id %} checked{% endif %}> {{ f.name }}</label>
+        {% endfor %}
+    </fieldset>
+    <fieldset>
+        <legend>Names this person publishes under</legend>
+        {% for a in candidates %}
+        <label class="choice"><input type="checkbox" name="authors" value="{{ a.id }}"{% if a.id in selected %} checked{% endif %}>
+            <span>{{ a }}{% for t in titles[a.id] %}<small data-tex>{{ t|dashes }}</small>{% endfor %}</span></label>
+        {% endfor %}
+    </fieldset>
+    <p class="note">Unchecked names are removed from the feeds you choose.</p>
+    <p class="error" role="alert"></p>
+    <div class="row">
+        <button class="button" type="submit">Save</button>
+        <button class="button quiet" type="button" data-close>Cancel</button>
+    </div>
+</form>
+{% endif %}

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+    <div class="title">
+        <h1>New on arXiv</h1>
+        {% if not current_user.is_authenticated %}
+        <p class="note"><a href="{{ url_for('login') }}">Sign in</a> to follow authors and topics.</p>
+        {% endif %}
+    </div>
+    {{ render_papers(page, page_url) }}
+{% endblock %}

@@ -1,5 +1,7 @@
 __author__ = 'dave'
 
+import re
+
 from arxiver import db
 from sqlalchemy.ext.orderinglist import ordering_list
 from sqlalchemy.ext.associationproxy import association_proxy
@@ -64,12 +66,13 @@ def parse_search_query(query):
         # old code doubled single quotes, which was both unnecessary (bound
         # parameter) and the cause of a second syntax error: a term of only
         # quotes became "''" and then "'':*".
-        term = ''.join(ch for ch in token if ch.isalnum() or ch in '-_')
-        if not term:
-            continue
-        if result and result[-1] not in ('|', '&'):
-            result.append('&')
-        result.append(term + ':*')
+        # Punctuation separates terms rather than vanishing: the index trigger
+        # turns hyphens into spaces, so "spin-orbit" is stored as two words,
+        # and searching for it as one hyphenated lexeme matched nothing.
+        for term in re.findall(r'[^\W_]+', token):
+            if result and result[-1] not in ('|', '&'):
+                result.append('&')
+            result.append(term + ':*')
 
     # A trailing operator is a syntax error on its own.
     while result and result[-1] in ('|', '&'):
@@ -239,43 +242,6 @@ class Feed(db.Model):
     subscriptions = db.relationship('Subscription', backref=db.backref('feed'), lazy='dynamic')
 
 
-    def feed_articles(self):
-        # explain (analyze,buffers) select * from article INNER JOIN (select id from article as blah where search_vector @@ to_tsquery('circuit:* & qed:* | qubit:*') union select article_id from articlesauthors as blah where author_id in (54962, 55738, 85464, 85465, 125598, 55921)) on id=blah order by created desc;
-        #select * from (select distinct on (id) * from (select articles.* from articles where search_vector @@ ... union all select a.* from articles a join articlesauthors aa on ... where author_id = any (...)) s1) s2 order by created_at desc;
-        #explain (analyze,buffers) select article.*, (article.id+0) as dummy_article_id from article where search_vector @@ to_tsquery('circuit:* & qed:* | qubit:*') union select a.*, (a.id+0) as dummy_article_id from article a join articlesauthors aa on a.id=aa.article_id where author_id in (54962, 55738, 85464, 85465, 125598, 55921) order by created desc;search_query = parse_search_query(' or '.join([kw.keyword for kw in self.keywords]))
-        #select article.*, (article.id+0) as dummy_article_id from article where search_vector @@ to_tsquery('circuit:* & qed:* | qubit:*') union select a.*, (a.id+0) as dummy_article_id from article a join articlesauthors aa on a.id=aa.article_id where author_id in (54962, 55738, 85464, 85465, 125598, 55921) order by created desc;search_query = parse_search_query(' or '.join([kw.keyword for kw in self.keywords]))
-        #search_query = parse_search_query(' or '.join([kw.keyword for kw in self.keywords]))
-        q = Article.query.filter(Article.id.in_(self.article_id_union(distinct=False)))
-        return q.order_by((Article.created + cast("0",
-                                                  Interval)).desc())  # Deliberately non-indexable sort key -- see the note in simple_search for why, and what the measurements are.
-
-    def article_id_union(self, distinct=True):
-        """Article ids matching this feed: its authors' papers, plus keyword hits.
-
-        `distinct` picks UNION over UNION ALL. For feed_articles it can be
-        False -- the enclosing IN (...) dedupes anyway, and skipping the
-        HashAggregate is worth about 20% of the query. Anything that counts
-        these rows needs True, because an article matching both an author and
-        a keyword appears twice otherwise (18,521 vs 15,257 on feed 3).
-        """
-        search_query = parse_search_query(' or '.join([kw.keyword for kw in self.keywords]))
-        alist = [a.id for a in self.authors]
-        s1 = select([ArticleAuthor.article_id]).where(ArticleAuthor.author_id.in_(alist))
-        s2 = select([Article.id]).where(Article.search_vector.op('@@')(func.to_tsquery(search_query)))
-        return s1.union(s2) if distinct else s1.union_all(s2)
-
-    def feed_article_count(self):
-        """How many articles this feed matches.
-
-        Counted straight off the union rather than by wrapping
-        feed_articles(). Letting paginate() count meant re-scanning `article`
-        for rows the union had already identified, and its subquery selected
-        every column including search_vector: 480ms, against 156ms for this.
-        """
-        return db.session.execute(
-            select([func.count()]).select_from(self.article_id_union().alias())).scalar()
-
-
 class Subscription(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     enable_email = db.Column(db.Boolean, default=False)
@@ -312,25 +278,6 @@ class Author(db.Model):
         if self.forenames:
             conditions.append(Author.forenames.ilike(like_escape(self.forenames[0]) + '%'))
         return Author.query.filter(*conditions)
-
-    @staticmethod
-    def author_id_articles(id):
-        return Article.query.filter(Article.authors.any(Author.id == id)).order_by(Article.created.desc())
-
-    def author_articles(self):
-        return Author.author_id_articles(self.id)
-
-    def article_count(self):
-        """How many articles this author has.
-
-        An index lookup on articlesauthors, rather than letting paginate()
-        count a subquery over `article` -- same number, far less work, and
-        /author/ is both the most crawled route here and the one where a
-        prolific author made the count expensive.
-        """
-        return db.session.execute(
-            select([func.count()]).select_from(ArticleAuthor.__table__)
-            .where(ArticleAuthor.author_id == self.id)).scalar()
 
     @staticmethod
     def auto_complete_authors(search_term):
@@ -373,13 +320,13 @@ class Article(db.Model):
     # title, comments, doi, journalref, mscclass, acmclass and license across
     # billions of pkey lookups, while they cost 1069 MB of disk and a write on
     # every harvested row. Indexes kept below are the ones with measured
-    # scans: arxiv_id (the harvest's lookup), created and updated (ordering).
+    # scans: arxiv_id (the harvest's lookup) and updated.
     arxiv_id = db.Column(db.String(64), index=True, unique=True)
     title = db.Column(db.String())
     abstract = db.Column(db.String())
     full_description = db.Column(db.String())
     comments = db.Column(db.String())
-    created = db.Column(db.Date(), index=True)
+    created = db.Column(db.Date())  # indexed with id: see ops/feed-index.sql
     updated = db.Column(db.Date(), index=True)
     doi = db.Column(db.String())
     journalref = db.Column(db.String())
@@ -407,39 +354,6 @@ class Article(db.Model):
 
     categories = db.relationship('Category', secondary=articlescategories,
                                  backref=db.backref('articles', lazy='dynamic'))
-
-    @staticmethod
-    def simple_search(query):
-        #q= db.session.query(Article)
-        #q1= search(q,query, vector=Article.search_vector)
-        q1 = Article.query.filter(Article.search_vector.op('@@')(func.to_tsquery(parse_search_query(query))))
-        #q1 = Article.query.filter(Article.search_vector.match(sqlalchemy.func.tsqparse(query)))
-        #q2 = Article.query.filter(Article.authors.any(Author.lastname.ilike(query)))
-        #q2 = Article.query.filter(Article.authors.any(func.lower(Author.lastname) == func.lower(query)))
-
-        #q = q1.union(q2)
-
-        # Do not "clean up" the + interval '0'. It makes the sort key a
-        # non-indexable expression on purpose, which forces the planner to
-        # resolve the full-text filter through the GIN index and then top-N
-        # sort the matches. The commented-out plain ORDER BY below reads
-        # better and is a trap: it lets the planner walk ix_article_created
-        # backwards hoping to hit 10 matches early. Measured on 3.1M rows:
-        #
-        #   term            plain ORDER BY     with + interval '0'
-        #   qubit:*                   8 ms                  333 ms
-        #   fluxonium:*           10,221 ms                    7 ms
-        #   (no matches)       did not finish                  7 ms
-        #
-        # Postgres cannot estimate prefix-match (:*) selectivity well, so for
-        # anything rare it picks the date walk and scans most of the table.
-        # The hack trades a bounded ~300 ms for an unbounded worst case, which
-        # is the right trade for user-facing search. The real fix is an index
-        # that can filter and order at once -- a RUM index supports exactly
-        # this (full-text match ordered by timestamp) and would beat both.
-        return q1.order_by((Article.created + cast("0", Interval)).desc())
-        #return q1.order_by(Article.created.desc())  # see above -- do not use
-
 
     def __repr__(self):
         return self.title
