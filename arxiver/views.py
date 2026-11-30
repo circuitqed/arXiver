@@ -102,55 +102,33 @@ def refuse_deep_pages():
     return None
 
 
-AUTHOR_GUARD_COOKIE = 'ax_v'
-
-
 @app.before_request
 def guard_author_pages():
-    """Make cookieless access to /author/ cost a round trip.
+    """Author pages are for signed-in users only.
 
     /author/ is disallowed in robots.txt and is where essentially all the
-    crawl load lands -- in one 60-second sample every single request to it
-    arrived with no Referer, so nothing legitimate was click-through traffic.
-    Blocking by user agent cannot help here: the remaining load is ~600
-    requests a minute from ~600 distinct addresses, one request each, behind
-    ordinary-looking browser user agents.
+    crawl load lands. It can't be blocked by address or user agent: on
+    2026-11-30 a crawl made 20,207 author requests in about 5 minutes from
+    about 18,000 addresses with ordinary browser user agents, and put the host
+    at load 90. It got past the cookie check that used to be here by forging a
+    same-site Referer, so don't exempt requests on anything a client can send.
 
-    So instead of identifying the client, ask it to do something a browser
-    does for free and a stateless scraper does not: keep a cookie across one
-    redirect. A browser pays a single redirect, then nothing for a day.
-    Deliberately not a 403 -- external links to author pages should still work.
-
-    A same-site Referer used to skip this. Any client can send one, and on
-    2026-11-30 a crawl did: 20,207 author requests in about 5 minutes from
-    about 18,000 addresses, 98% with a forged http:// Referer. It put the host
-    at load 90. Of the 115 addresses that did get the redirect, none followed
-    it. Don't bring back a Referer exemption.
-
-    Checks cookies rather than current_user because touching current_user
-    would load the session from the database, which is the cost being avoided.
+    Runs before the hooks and views that query the database. Checks the real
+    login, not whether a cookie is present: the sign-in form gives anonymous
+    visitors a session cookie too. The session is a signed cookie, so this
+    makes no database query unless it carries a valid login.
     """
     if not app.config.get('AUTHOR_PAGE_GUARD'):
         return None
     if not request.path.startswith('/author/'):
         return None
-    if request.cookies.get(AUTHOR_GUARD_COOKIE):
+    if current_user.is_authenticated:
         return None
-    # Cheap signed-in check: the real authentication still runs downstream.
-    if 'session' in request.cookies or 'remember_token' in request.cookies:
-        return None
-    if request.args.get('ck'):
-        # Came back from the redirect still holding no cookie.
-        return ('Automated access to author pages is blocked. These pages are '
-                'disallowed in /robots.txt.\n'), 403
-    target = request.path + ('&' if request.query_string else '?') + 'ck=1'
-    if request.query_string:
-        target = request.path + '?' + request.query_string.decode() + '&ck=1'
-    response = redirect(target)
-    response.set_cookie(AUTHOR_GUARD_COOKIE, '1', max_age=86400,
-                        httponly=True, samesite='Lax',
-                        secure=app.config.get('SESSION_COOKIE_SECURE', True))
-    return response
+    if request.path.endswith('/related'):
+        # Fetched by script from an author page; a login page is no use there.
+        return 'Sign in to see author pages.\n', 401
+    flash('Sign in to see author pages.')
+    return redirect(url_for('login', next=request.path))
 
 
 @app.before_request

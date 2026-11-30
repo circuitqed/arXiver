@@ -51,11 +51,8 @@ EMAIL_FROM = os.environ.get('EMAIL_FROM', 'arXiver <arxiver@send.lazybrains.com>
 # off on their own once robots.txt existed.
 BLOCKED_USER_AGENTS = os.environ.get('BLOCKED_USER_AGENTS', 'ShapBot,ExaSearchBot')
 
-# Author pages are disallowed in robots.txt and, measured over a 60-second
-# window, 100% of requests to them arrived with no Referer at all -- not one
-# same-origin click-through. The guard below asks every unsigned-in
-# visitor's browser to hold a cookie for one round trip; browsers do this
-# transparently, stateless scrapers do not. Set to 0 to turn it off.
+# Author pages need a sign-in: they are disallowed in robots.txt, but crawlers
+# ignore that and take the site down. Set to 0 to make them public again.
 AUTHOR_PAGE_GUARD = os.environ.get('AUTHOR_PAGE_GUARD', '1') == '1'
 
 # Optional gate on who may sign in. Comma-separated; entries are either a
