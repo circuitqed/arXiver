@@ -10,7 +10,6 @@ import secrets
 
 # How stale User.last_seen may get before we spend a write refreshing it.
 LAST_SEEN_INTERVAL = datetime.timedelta(minutes=5)
-from urllib.parse import urlsplit
 
 import psycopg2.errors
 from flask import render_template, redirect, flash, url_for, request, g, jsonify, abort
@@ -108,7 +107,7 @@ AUTHOR_GUARD_COOKIE = 'ax_v'
 
 @app.before_request
 def guard_author_pages():
-    """Make unreferred, cookieless access to /author/ cost a round trip.
+    """Make cookieless access to /author/ cost a round trip.
 
     /author/ is disallowed in robots.txt and is where essentially all the
     crawl load lands -- in one 60-second sample every single request to it
@@ -119,10 +118,14 @@ def guard_author_pages():
 
     So instead of identifying the client, ask it to do something a browser
     does for free and a stateless scraper does not: keep a cookie across one
-    redirect. A visitor following a link from this site sends a same-origin
-    Referer and never sees it; one arriving from outside pays a single
-    redirect. Deliberately not a 403 -- external links to author pages should
-    still work.
+    redirect. A browser pays a single redirect, then nothing for a day.
+    Deliberately not a 403 -- external links to author pages should still work.
+
+    A same-site Referer used to skip this. Any client can send one, and on
+    2026-11-30 a crawl did: 20,207 author requests in about 5 minutes from
+    about 18,000 addresses, 98% with a forged http:// Referer. It put the host
+    at load 90. Of the 115 addresses that did get the redirect, none followed
+    it. Don't bring back a Referer exemption.
 
     Checks cookies rather than current_user because touching current_user
     would load the session from the database, which is the cost being avoided.
@@ -135,10 +138,6 @@ def guard_author_pages():
         return None
     # Cheap signed-in check: the real authentication still runs downstream.
     if 'session' in request.cookies or 'remember_token' in request.cookies:
-        return None
-    # Compare hosts, not URLs: TLS ends at Cloudflare, so this app sees its
-    # own address as http:// while browsers send an https:// Referer.
-    if urlsplit(request.headers.get('Referer') or '').netloc == request.host:
         return None
     if request.args.get('ck'):
         # Came back from the redirect still holding no cookie.
