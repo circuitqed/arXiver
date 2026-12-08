@@ -38,6 +38,11 @@ UPDATE_TOKEN = os.environ.get('UPDATE_TOKEN', '')
 # the address the user actually browses to, not the container's.
 APP_URL = os.environ.get('APP_URL', 'http://localhost:7854')
 
+# Sign in with Google, beside the magic links. Both unset hides the button.
+# The OAuth client needs APP_URL + /login/google/callback as a redirect URI.
+GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
+GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
+
 # 'console' writes the mail to the app log (dev); 'resend' delivers it.
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'console')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')

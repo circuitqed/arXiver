@@ -65,6 +65,8 @@ input[type=checkbox] { flex: none; width: 1.2rem; height: 1.2rem; margin: .15rem
 .button.quiet { background: none; color: var(--accent); border-color: var(--line); }
 .button.danger { background: none; color: var(--danger); border-color: currentColor; }
 .button[disabled] { opacity: .55; cursor: default; }
+.button.google { gap: .6rem; background: var(--ground); color: var(--ink); border-color: var(--line); }
+.or { max-width: 32rem; margin: 1.25rem 0; color: var(--soft); }
 
 /* Pages */
 main { padding-block: 1.75rem 3rem; min-height: 60vh; }

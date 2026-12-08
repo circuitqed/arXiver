@@ -12,11 +12,11 @@ import secrets
 LAST_SEEN_INTERVAL = datetime.timedelta(minutes=5)
 
 import psycopg2.errors
-from flask import render_template, redirect, flash, url_for, request, g, jsonify, abort
+from flask import render_template, redirect, flash, url_for, request, g, jsonify, abort, session
 from flask_login import login_user, logout_user, current_user, login_required
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from arxiver import app, db, lm, feed_index, harvest_state, listing, magiclink
+from arxiver import app, db, lm, feed_index, google_auth, harvest_state, listing, magiclink
 
 from .forms import AuthorForm, EditForm, FeedForm, MagicLinkForm
 from .models import *
@@ -188,7 +188,7 @@ def inject_navigation():
         return db.session.execute(
             text("SELECT f.id, f.name FROM subscription s JOIN feed f ON f.id = s.feed_id"
                  " WHERE s.user_id = :u ORDER BY s.id"), {'u': current_user.id}).fetchall()
-    return {'nav_feeds': nav_feeds, 'max_page': MAX_PAGE}
+    return {'nav_feeds': nav_feeds, 'max_page': MAX_PAGE, 'google_enabled': google_auth.enabled()}
 
 
 def _pager(endpoint, **args):
@@ -257,6 +257,46 @@ def login():
                            email='', next=next_url)
 
 
+@app.route('/login/google', methods=['POST'])
+def login_google():
+    """Send the browser to Google. A POST so link prefetching can't start it."""
+    form = MagicLinkForm()
+    if not google_auth.enabled() or not form.validate_on_submit():
+        return redirect(url_for('login'))
+    return redirect(google_auth.start(session, magiclink.safe_next(request.form.get('next'))))
+
+
+@app.route('/login/google/callback')
+def login_google_callback():
+    claims, next_url = google_auth.finish(session, request.args)
+    if claims is None:
+        if next_url != 'cancelled':
+            flash({'expired': 'That Google sign-in had expired. Please try again.',
+                   'unverified': 'Google has not verified that email address, so it cannot sign you in here.'
+                   }.get(next_url, 'Google sign-in did not complete. Please try again.'))
+        return redirect(url_for('login'))
+
+    email = magiclink.normalize_email(claims['email'])
+    sub = str(claims['sub'])
+    # An account that already uses this address wins. Failing that, a legacy
+    # account from the old Google sign-in, which stored only Google's user ID
+    # (in `username`) and no email.
+    user = User.query.filter(func.lower(User.email) == email).first()
+    if user is None:
+        user = User.query.filter(User.username == sub, User.email.is_(None)).order_by(User.id).first()
+        if user is not None:
+            user.email = email
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                user = User.query.filter(func.lower(User.email) == email).first()
+    if user is None and not _allowed_to_sign_in(email):
+        flash('That address is not allowed to sign in here.')
+        return redirect(url_for('login'))
+    return _sign_in(user or _create_user(email, claims.get('name')), next_url)
+
+
 @app.route('/login2')
 def login2():
     """Old Google sign-in path -- keep it alive for stale bookmarks."""
@@ -272,29 +312,35 @@ def verify():
         return redirect(url_for('login'))
 
     user = User.query.filter(func.lower(User.email) == email).first()
-    if user is None:
-        user = User(email=email,
-                    fullname=email.split('@')[0],
-                    nickname=User.make_unique_nickname(email.split('@')[0]),
-                    active=True,
-                    role=ROLE_USER)
-        db.session.add(user)
-        try:
-            db.session.commit()
-        except IntegrityError:
-            # Two clicks landing together both miss the SELECT and both
-            # insert; the loser trips the unique index on email. That is
-            # a successful sign-in, not an error -- read back the winner.
-            db.session.rollback()
-            user = User.query.filter(func.lower(User.email) == email).first()
-            if user is None:
-                flash('Could not complete sign in. Please request a new link.')
-                return redirect(url_for('login'))
+    return _sign_in(user or _create_user(email), next_url)
 
+
+def _create_user(email, fullname=None):
+    user = User(email=email,
+                fullname=fullname or email.split('@')[0],
+                nickname=User.make_unique_nickname(email.split('@')[0]),
+                active=True,
+                role=ROLE_USER)
+    db.session.add(user)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Two sign-ins landing together both miss the SELECT and both
+        # insert; the loser trips the unique index on email. That is a
+        # successful sign-in, not an error -- read back the winner.
+        db.session.rollback()
+        user = User.query.filter(func.lower(User.email) == email).first()
+    return user
+
+
+def _sign_in(user, next_url):
+    if user is None:
+        flash('Could not complete sign in. Please try again.')
+        return redirect(url_for('login'))
     if not login_user(user, remember=True):
-        # Deactivated account -- the link was valid, so say so plainly
-        # rather than redirecting to a login page that will keep working
-        # and keep failing.
+        # Deactivated account -- the credentials were valid, so say so
+        # plainly rather than redirecting to a login page that will keep
+        # working and keep failing.
         app.logger.info('sign-in refused for deactivated account %s', user.email)
         flash('That account has been deactivated. Get in touch if that is a surprise.')
         return redirect(url_for('index'))

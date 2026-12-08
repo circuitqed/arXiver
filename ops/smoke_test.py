@@ -83,8 +83,8 @@ try:
     check('delete no csrf', a.post('/feed/%d/delete'%fid).status_code,400)
     check('delete', a.post('/feed/%d/delete'%fid,data={'csrf_token':tok(a.get('/feed/%d/edit'%fid).text)}).status_code,302)
     check('rows gone', sql('select count(*) from feed_article where feed_id=:f',f=fid)[0][0],0)
-    # guard: https referer from our own host
-    g=app.test_client(); check('guard same-host referer', g.get('/author/%d'%ds,headers={'Referer':'https://localhost/x'}).status_code,200)
+    # guard: a Referer, even our own host's, no longer lets a visitor in (057e4fd)
+    g=app.test_client(); check('guard ignores referer', g.get('/author/%d'%ds,headers={'Referer':'https://localhost/x'}).status_code,302)
     check('guard none', app.test_client().get('/author/%d'%ds).status_code,302)
     m=re.search(r'src="(/js/arxiver.js\?v=\w+)"',an.get('/').text).group(1); check('immutable', 'immutable' in an.get(m).headers['Cache-Control'])
 finally:
