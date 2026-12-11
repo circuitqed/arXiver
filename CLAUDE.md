@@ -8,7 +8,7 @@ A web application for browsing, searching, and subscribing to arXiv papers. User
 - **Framework**: Flask 3.1 with SQLAlchemy 1.4
 - **Front end**: server-rendered Jinja, one stylesheet (inlined) and one small plain-JS file; no build step. KaTeX and STIX Two are self-hosted
 - **Database**: PostgreSQL 15 (full-text search with tsvector)
-- **Auth**: Passwordless magic links (same flow as puzzle-parlor), Flask-Login sessions
+- **Auth**: Passwordless magic links (same flow as puzzle-parlor) plus Sign in with Google via Cloudflare Access on `/login/google` only; Flask-Login sessions
 - **Container**: Docker with docker compose
 - **Port**: 7854 (localhost) -> 5000 (container)
 
@@ -76,9 +76,21 @@ POST /login          issues a token, mails the link, always answers
                      "check your email" (no account-enumeration signal)
 GET  /auth/verify    redeems the token, creates the account if new,
                      signs the user in, redirects to ?next or /
-GET  /logout         clears the session
+POST /logout         clears the session
+GET  /login/google   Sign in with Google (see below)
 GET  /login2         legacy Google path, now redirects to /login
 ```
+
+**Sign in with Google** uses the lab's usual Cloudflare Access pattern
+(`/home/projects/docs/google-login.md`), scoped to the one path: the Access
+app `arxiver.lazybrains.com/login/google` (any Google account) does the
+Google sign-in, and `cf_access.verified_email` checks the signed
+`Cf-Access-Jwt-Assertion` against `CF_ACCESS_AUD` in `.env`. The view then
+finds the account by email or creates it, like `/auth/verify`. The rest of
+the site is not behind Access. Never trust the plain
+`Cf-Access-Authenticated-User-Email` header: port 7854 is reachable without
+Cloudflare. Accounts from the old Google OAuth (no email, Google ID in
+`username`) are not matched by this; `merge_user.py` reattaches them.
 
 Properties worth preserving if you touch this:
 

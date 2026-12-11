@@ -38,10 +38,10 @@ UPDATE_TOKEN = os.environ.get('UPDATE_TOKEN', '')
 # the address the user actually browses to, not the container's.
 APP_URL = os.environ.get('APP_URL', 'http://localhost:7854')
 
-# Sign in with Google, beside the magic links. Both unset hides the button.
-# The OAuth client needs APP_URL + /login/google/callback as a redirect URI.
-GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
-GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
+# Sign in with Google via Cloudflare Access, beside the magic links. The
+# Access app covers only arxiver.lazybrains.com/login/google; this is its AUD
+# tag (cf-access-add --list / docs/google-login.md). Unset hides the button.
+CF_ACCESS_AUD = os.environ.get('CF_ACCESS_AUD', '')
 
 # 'console' writes the mail to the app log (dev); 'resend' delivers it.
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'console')

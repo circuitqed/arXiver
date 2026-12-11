@@ -16,7 +16,7 @@
     <meta name="theme-color" content="#0e1a1e" media="(prefers-color-scheme: dark)">
     {# Fetch a page when the reader points at its link, so it opens at once.
        Author pages are left out: there are ten on every paper. #}
-    <script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/author/*"}}]},"eagerness":"moderate"}]}</script>
+    <script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/author/*"}},{"not":{"href_matches":"/login/*"}}]},"eagerness":"moderate"}]}</script>
 </head>
 <body data-katex="/vendor/katex-0.19.1/">
 <header>
