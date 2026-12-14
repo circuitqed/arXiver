@@ -16,3 +16,11 @@
   running text; safe-area insets (viewport-fit=cover); tighter header/dialog under 700 px tall;
   "More authors"/"Full abstract" re-checked on width change (fold/unfold is a live resize).
   Checked in Chromium emulation (WebKit spot checks), not on the real phone.
+- 2026-12-14: Move, step 1 (test restore) done. Filled lithium's /srv/lab/secrets/arxiver.env
+  from oracle's .env (all but DATABASE_URL, plus DATA_DIR=/data; the empty original is
+  arxiver.env.bak-20261214). Code at ~arxivapps/arxiver, deployed with sudo lab-app deploy
+  arxiver. Dump 15 min (3.6 GB, streamed, nothing written on oracle), restore 10 min. Feeds,
+  searches and account/feed checksums match oracle; 84/84 smoke checks pass on lithium;
+  Resend accepts sign-in mail from lithium. Undo: sudo lab-app restore puts back the
+  pre-restore copy in /srv/lab/backups/pre-restore/; oracle is untouched and still live.
+  Cutover: ops/move-to-lithium.sh final, then lab-infra switches the tunnel route.
