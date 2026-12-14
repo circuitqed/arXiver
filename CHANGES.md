@@ -28,3 +28,6 @@
   cron). Final copy on lithium matches oracle exactly at 09:06Z (dump 11 min, restore 17 min).
   lab-infra set arxiver-cron's command and the lab-health probe (yap #2840). Route switch
   asked of dave/maestro-admin (yap #2848); oracle serves until then.
+- 2026-12-14: oracle's arxiver-cron restarted 09:18Z while the switch waits on maestro-admin, so the
+  live site keeps harvesting. At switch time: ops/check-public.sh, then ops/digest.py on both and
+  compare "edits" (carry over any account/feed change), then stop oracle's containers, keep the volume.
