@@ -24,3 +24,7 @@
   Resend accepts sign-in mail from lithium. Undo: sudo lab-app restore puts back the
   pre-restore copy in /srv/lab/backups/pre-restore/; oracle is untouched and still live.
   Cutover: ops/move-to-lithium.sh final, then lab-infra switches the tunnel route.
+- 2026-12-14: Move, step 2: oracle's arxiver-cron stopped 08:37Z (undo: docker compose start
+  cron). Final copy on lithium matches oracle exactly at 09:06Z (dump 11 min, restore 17 min).
+  lab-infra set arxiver-cron's command and the lab-health probe (yap #2840). Route switch
+  asked of dave/maestro-admin (yap #2848); oracle serves until then.
