@@ -8,3 +8,5 @@
 - 2026-12-14: oracle's harvests failed Dec 11-13 ("No module named 'jwt'"): fb4b722 added PyJWT
   and rebuilt the web image only. Rebuilt arxiver-cron; the 08:15 UTC run catches up. Any
   requirements change needs both images rebuilt (on lithium both come from one build).
+- 2026-12-14: PyJWT 2.9.0 -> 2.15.1. 2.9.0 (copied from another app on Dec 11) had 16 open
+  advisories, one critical, several in the JWK-handling paths cf_access uses.
