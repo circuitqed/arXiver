@@ -39,8 +39,10 @@ say "restore on lithium (lab-app saves lithium's current database first)"
 ssh -o BatchMode=yes $L 'sudo -n lab-app restore arxiver' 2>&1 | tail -25
 
 say "compare"
-docker compose exec -T app python ops/digest.py $before > "$work/oracle.json" 2>/dev/null
-ssh -o BatchMode=yes $L "cd ~/arxiver && sudo -n lab-app exec arxiver web python ops/digest.py $before" > "$work/lithium.json" 2>/dev/null
+# lab-app has just restarted lithium's containers: give the web app a moment, and retry.
+digest_lithium() { ssh -o BatchMode=yes $L "sudo -n lab-app exec arxiver web python ops/digest.py $before" > "$work/lithium.json" 2>"$work/lithium.err"; }
+for i in 1 2 3 4 5 6; do digest_lithium && break; sleep 10; done || { tail -5 "$work/lithium.err"; exit 1; }
+docker compose exec -T app python ops/digest.py $before > "$work/oracle.json" 2>"$work/oracle.err" || { tail -5 "$work/oracle.err"; exit 1; }
 python3 - "$work/oracle.json" "$work/lithium.json" "$mode" <<'PY'
 import json, sys
 o, l, mode = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
