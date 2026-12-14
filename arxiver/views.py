@@ -131,6 +131,13 @@ def guard_author_pages():
     return redirect(url_for('login', next=request.path))
 
 
+@app.route('/healthz')
+def healthz():
+    """For lab-health on lithium: 200 when the app can reach its database."""
+    db.session.execute(text('SELECT 1'))
+    return 'ok\n', 200, {'Content-Type': 'text/plain', 'Cache-Control': 'no-store'}
+
+
 @app.before_request
 def before_request():
     g.user = current_user

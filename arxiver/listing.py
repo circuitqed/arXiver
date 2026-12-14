@@ -87,7 +87,7 @@ def search(tsquery, number, followed=()):
         where, params = "search_vector @@ to_tsquery(:q)", {'q': tsquery}
         if days:
             where += " AND created > :since"
-            params['since'] = datetime.date.today() - datetime.timedelta(days=days)
+            params['since'] = datetime.datetime.utcnow().date() - datetime.timedelta(days=days)
         ids = _ids("SELECT id FROM article WHERE %s ORDER BY created DESC, id DESC" % where,
                    number, **params)
         if len(ids) > ARTICLES_PER_PAGE:

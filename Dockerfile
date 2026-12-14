@@ -14,13 +14,14 @@ COPY . .
 
 RUN mkdir -p tmp
 
-EXPOSE 5000
+EXPOSE 8000
 
 # Access logging on by default. Its absence made two incidents this month
 # much harder than they needed to be: there was no way to see what was
 # hitting the app, or that the daily update had been refused 41 times.
 # %(D)s is request time in microseconds.
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "4", "--threads", "4", "--timeout", "120", \
+# The port comes from gunicorn.conf.py (PORT, default 8000).
+CMD ["gunicorn", "--workers", "4", "--threads", "4", "--timeout", "120", \
      # Threads, so one slow request cannot hold up everyone else on its worker.
      "--access-logfile", "-", \
      # %(h)s is always the cloudflared container behind the tunnel, so log

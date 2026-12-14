@@ -42,7 +42,7 @@ class Updater:
                 print(("Exception: ", e))
             # print a.title
             db.session.commit()
-        db.session.add(Synchronization(date=datetime.datetime.now()))
+        db.session.add(Synchronization(date=datetime.datetime.utcnow()))
         db.session.commit()
         print("all done!")
         return count

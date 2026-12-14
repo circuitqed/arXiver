@@ -24,6 +24,19 @@ SQLALCHEMY_TRACK_MODIFICATIONS = False
 # requests fail until it cycles. Costs one trivial round-trip per checkout.
 SQLALCHEMY_ENGINE_OPTIONS = {'pool_pre_ping': True}
 
+# Web queries give up after this long: no page a person is waiting for is
+# still useful after 15 s, and a runaway one holds a worker and floods the
+# cache. The harvest sets ARXIVER_HARVEST=1 before importing the app, and
+# gets no limit. (On oracle PGOPTIONS in docker-compose did this; lithium's
+# web and cron containers share one environment, so it lives here now.)
+if os.environ.get('ARXIVER_HARVEST') != '1':
+    _timeout = int(os.environ.get('WEB_STATEMENT_TIMEOUT_MS', '15000'))
+    SQLALCHEMY_ENGINE_OPTIONS['connect_args'] = {'options': '-c statement_timeout=%d' % _timeout}
+
+# Writable folder for the app log and the harvest state file, shared by the
+# web and cron containers. On lithium that is the /data volume.
+DATA_DIR = os.environ.get('DATA_DIR', os.path.join(basedir, 'tmp'))
+
 ARTICLES_PER_PAGE = 20
 
 # administrator list

@@ -18,8 +18,8 @@ import json
 import os
 import socket
 
-STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          'tmp', 'update_state.json')
+STATE_FILE = os.path.join(os.environ.get('DATA_DIR') or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tmp'), 'update_state.json')
 LOCK_FILE = STATE_FILE + '.lock'
 
 DEFAULT_STATE = {'running': False, 'started': None, 'finished': None, 'count': None,
@@ -75,7 +75,7 @@ def claim_is_stale(state):
     if not holder_alive(state):
         return True
     try:
-        age = datetime.datetime.now() - datetime.datetime.fromisoformat(state.get('started'))
+        age = datetime.datetime.utcnow() - datetime.datetime.fromisoformat(state.get('started'))
     except (TypeError, ValueError):
         # Unparseable start time means we can't age the claim, so treat it as
         # stale rather than block on it forever.
@@ -97,7 +97,7 @@ def claim_slot(logger=None):
                                state.get('started'), state.get('pid'), state.get('host'))
         state = {
             'running': True,
-            'started': datetime.datetime.now().isoformat(),
+            'started': datetime.datetime.utcnow().isoformat(),
             'finished': None,
             'count': None,
             'error': None,
@@ -122,7 +122,7 @@ def finish_slot(count=None, error=None, logger=None):
         state['running'] = False
         state['pid'] = None
         state['host'] = None
-        state['finished'] = datetime.datetime.now().isoformat()
+        state['finished'] = datetime.datetime.utcnow().isoformat()
         state['count'] = count
         state['error'] = error
         write_state(state)

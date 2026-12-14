@@ -11,8 +11,11 @@ held could not complete. Run from the cron container, which shares the code
 and the database but serves no traffic.
 """
 
+import os
 import sys
 import traceback
+
+os.environ['ARXIVER_HARVEST'] = '1'   # before the import: no web statement timeout
 
 from arxiver import app, db
 from arxiver import feed_index, harvest_state
