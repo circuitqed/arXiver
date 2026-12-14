@@ -10,3 +10,9 @@
   requirements change needs both images rebuilt (on lithium both come from one build).
 - 2026-12-14: PyJWT 2.9.0 -> 2.15.1. 2.9.0 (copied from another app on Dec 11) had 16 open
   advisories, one critical, several in the JWK-handling paths cf_access uses.
+- 2026-12-14: Layout pass for Dave's iPhone Duo (Maestro task iphone-duo-11): folded ~377-466 px
+  wide, unfolded ~890x626. Touch vs mouse is chosen with (pointer: coarse)/(hover: hover), not
+  width, since the unfolded phone is desktop-wide; touch controls >= 44 px except links inside
+  running text; safe-area insets (viewport-fit=cover); tighter header/dialog under 700 px tall;
+  "More authors"/"Full abstract" re-checked on width change (fold/unfold is a live resize).
+  Checked in Chromium emulation (WebKit spot checks), not on the real phone.

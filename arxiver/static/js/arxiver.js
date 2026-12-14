@@ -83,6 +83,15 @@
     });
   }
   if (main) { offerMore(main); renderMaths(main); }
+  // Folding or unfolding a phone changes the width without a reload, so what
+  // is cut off changes too.
+  var lastWidth = innerWidth, resizing;
+  addEventListener('resize', function () {
+    if (innerWidth === lastWidth) return;
+    lastWidth = innerWidth;
+    clearTimeout(resizing);
+    resizing = setTimeout(function () { if (main) offerMore(main); }, 150);
+  });
 
   // --- Account menu closes when you click elsewhere or press Escape.
   var account = $('details.account');
@@ -190,6 +199,16 @@
       list.hidden = !items.length;
       input.setAttribute('aria-expanded', !list.hidden);
       if (at >= 0) input.setAttribute('aria-activedescendant', list.id + at);
+      if (!list.hidden) reveal();
+    }
+    // On a phone the list can open below the screen's edge or under the
+    // keyboard: scroll it into view, but never the text box out of it.
+    function reveal() {
+      var view = window.visualViewport, top = view ? view.offsetTop : 0;
+      var bottom = top + (view ? view.height : innerHeight);
+      var by = Math.min(list.getBoundingClientRect().bottom + 8 - bottom,
+                        input.getBoundingClientRect().top - 8 - top);
+      if (by > 0) scrollBy(0, by);
     }
     function pick(item) {
       var text = item ? item.label : input.value.trim();

@@ -4,7 +4,7 @@
 <head>
     <meta charset="utf-8">
     <script>document.documentElement.className = 'js'</script>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>{% if title %}{{ title }} | {% endif %}arXiver</title>
     <link rel="preload" href="{{ asset('fonts/stix-two-text-latin-wght-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
     <style>{{ inline_css }}</style>
@@ -36,7 +36,7 @@
             </div>
         </details>
         {% else %}
-        <a href="{{ url_for('login') }}">Sign in</a>
+        <a class="signin" href="{{ url_for('login') }}">Sign in</a>
         {% endif %}
     </div>
     {% if current_user.is_authenticated %}
