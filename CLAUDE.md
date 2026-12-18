@@ -7,12 +7,46 @@ A web application for browsing, searching, and subscribing to arXiv papers. User
 - **Runtime**: Python 3.11
 - **Framework**: Flask 3.1 with SQLAlchemy 1.4
 - **Front end**: server-rendered Jinja, one stylesheet (inlined) and one small plain-JS file; no build step. KaTeX and STIX Two are self-hosted
-- **Database**: PostgreSQL 15 (full-text search with tsvector)
+- **Database**: PostgreSQL (full-text search with tsvector): in production the lab's shared Postgres 17 on lithium; locally the compose file's Postgres 15
 - **Auth**: Passwordless magic links (same flow as puzzle-parlor) plus Sign in with Google via Cloudflare Access on `/login/google` only; Flask-Login sessions
-- **Container**: Docker with docker compose
-- **Port**: 7854 (localhost) -> 5000 (container)
+- **Container**: Docker. Production runs on slab-lithium in lab-infra's stack (see Production below); the repo's `docker-compose.yml` is for local runs
+- **Port**: gunicorn listens on `$PORT`, default 8000 (`gunicorn.conf.py`). On lithium there is no host port; the compose file maps localhost:7854 -> 5000
 
-## Development
+## Production: slab-lithium
+
+Served from **slab-lithium** since 2026-12-17 06:25Z (yap #3344); before that
+it ran on oracle from this repo's compose file. lab-infra (yap `dave/lab-infra`)
+owns the platform; this repo owns the app. Cloudflare tunnel route:
+`arxiver.lazybrains.com` -> `http://arxiver:8000` (changes go through
+`dave/maestro-admin`).
+
+- **Code**: `ssh arxivapps@slab-lithium`, clone at `~/arxiver` (from GitHub
+  `circuitqed/arXiver`). The image `lab-arxiver:local` is built from it, so a
+  code change needs `git pull` there and then `sudo -n lab-app deploy arxiver`.
+  Rebuilding builds both services (`web` and `cron`) from the same image.
+- **Commands** (on lithium; `PART` is `web` or `cron`):
+  `sudo -n lab-app logs arxiver 200 web`, `sudo -n lab-app restart arxiver cron`,
+  `sudo -n lab-app exec arxiver web python ops/digest.py`. `lab-app exec` passes
+  stdin through, so `... exec arxiver web python - < script.py` runs a local script
+  (it needs `app.app_context().push()`).
+- **Settings**: `/srv/lab/secrets/arxiver.env` (the variables in the table
+  under Authentication, plus `DATA_DIR=/data`) and `arxiver-db.env`
+  (`DATABASE_URL`, host `postgres`). lab-infra owns those files; ask on yap.
+- **Data**: `/srv/lab/data/arxiver` mounted at `/data` holds `arxiver.log` and
+  `update_state.json`. Containers run as uid 1000 with no capabilities, mem
+  2 GB (web) / 1 GB (cron), `TZ=America/Los_Angeles` (the app uses UTC itself).
+- **Health**: `/healthz` (runs `SELECT 1`), probed by lab-health.
+- **Restore**: `sudo -n lab-app restore arxiver` loads
+  `~/arxiver-restore/arxiver.dump` (pg_dump -Fc), saving the current database
+  to `/srv/lab/backups/pre-restore/` first. `ops/move-to-lithium.sh` streamed
+  oracle's dump there; `ops/check-public.sh` checks the public site end to end
+  (healthz probe found in lithium's log, pages, `/login/google` -> Access, a
+  magic-link send to Resend's test address).
+- **Oracle's copy**: containers `arxiver`, `arxiver-cron`, `arxiver-db`
+  stopped on 2026-12-18 with restart policy `no`; the `arxiver_pgdata` volume
+  and this repo are kept until Dave frees them.
+
+## Development (local, the repo's compose file)
 
 ```bash
 # Start all services
@@ -85,11 +119,11 @@ GET  /login2         legacy Google path, now redirects to /login
 (`/home/projects/docs/google-login.md`), scoped to the one path: the Access
 app `arxiver.lazybrains.com/login/google` (any Google account) does the
 Google sign-in, and `cf_access.verified_email` checks the signed
-`Cf-Access-Jwt-Assertion` against `CF_ACCESS_AUD` in `.env`. The view then
+`Cf-Access-Jwt-Assertion` against `CF_ACCESS_AUD` (in `arxiver.env` on lithium). The view then
 finds the account by email or creates it, like `/auth/verify`. The rest of
 the site is not behind Access. Never trust the plain
-`Cf-Access-Authenticated-User-Email` header: port 7854 is reachable without
-Cloudflare. Accounts from the old Google OAuth (no email, Google ID in
+`Cf-Access-Authenticated-User-Email` header: other containers on lithium's
+`web` network reach `arxiver:8000` without going through Cloudflare. Accounts from the old Google OAuth (no email, Google ID in
 `username`) are not matched by this; `merge_user.py` reattaches them.
 
 Properties worth preserving if you touch this:
@@ -105,7 +139,7 @@ Properties worth preserving if you touch this:
   minutes) rather than process memory, because gunicorn runs 2 workers
   and a per-process bucket would hand out double the allowance.
 
-Environment (`.env`):
+Environment (`/srv/lab/secrets/arxiver.env` on lithium, `.env` locally):
 
 | Var | Meaning |
 | --- | --- |
@@ -116,8 +150,8 @@ Environment (`.env`):
 | `SIGNIN_ALLOWLIST` | Comma-separated emails/domains; empty = anyone |
 | `COOKIE_SECURE` | `1` by default; set `0` only for plain-http local runs |
 
-`docker compose restart app` does **not** re-read `.env` — use
-`docker compose up -d app` after changing it.
+A restart does **not** re-read the env file: on lithium use
+`sudo -n lab-app deploy arxiver`, locally `docker compose up -d app`.
 
 ### Legacy Google accounts
 
@@ -147,16 +181,21 @@ Harvests run in **their own process**, in the `cron` container -- same image
 and code as the app, serving no traffic:
 
 ```bash
+# on lithium (ssh arxivapps@slab-lithium)
 # scheduled: daily at HARVEST_AT (default 08:15 UTC), by ops/harvest-loop.sh
-docker compose logs -f cron
+sudo -n lab-app logs arxiver 200 cron
 
-# manually, detached
-docker compose exec -d cron python /app/harvest.py
-docker compose exec -d cron python /app/harvest.py --all   # full archive walk
+# manually (runs attached; a normal day takes a couple of minutes)
+sudo -n lab-app exec arxiver cron python /app/harvest.py
+sudo -n lab-app exec arxiver cron python /app/harvest.py --all   # full archive walk
 
 # status (needs UPDATE_TOKEN)
-curl -H "X-Update-Token: $UPDATE_TOKEN" http://localhost:7854/update/status
+curl -H "X-Update-Token: $UPDATE_TOKEN" https://arxiver.lazybrains.com/update/status
 ```
+
+Locally the same commands are `docker compose logs -f cron` and
+`docker compose exec -d cron python /app/harvest.py`. There is no crontab
+entry: the old 03:00 `curl .../update` line on oracle was removed on 2026-12-18.
 
 This is not a stylistic choice. The harvest used to run as a thread spawned
 inside a gunicorn worker by `GET /update`. With two sync workers, a harvest
@@ -168,7 +207,7 @@ pages. `/update` now returns 410 and tells you to use the CLI; only
 home page 0.65-1.3s, `/about` a few milliseconds.
 
 Two harvests can't overlap: `claim_slot()` takes an flock around
-`tmp/update_state.json`. A claim records the pid **and hostname** of its
+`update_state.json` in `DATA_DIR` (`/data` on lithium, `tmp/` locally). A claim records the pid **and hostname** of its
 holder, so a claim whose process died is taken over rather than blocking
 forever -- without that, a killed harvest left `running: true` and every
 later attempt was refused, which stranded the database 46 days behind while
@@ -209,8 +248,10 @@ Two things that will mislead you while debugging a harvest:
 
 ## Database
 
-PostgreSQL with full-text search (tsvector). ~3.2M articles, ~2.1M authors
-and ~13.7M article-author associations; ~26 GB. `search_vector` (over
+PostgreSQL with full-text search (tsvector). ~3.27M articles, ~2.3M authors
+and ~15.4M article-author associations; 15 GB on lithium (`article` 13 GB
+with indexes). In production it is the
+`arxiver` database on lithium's shared Postgres 17 (role `arxiver`). `search_vector` (over
 `full_description`) is the only tsvector column, maintained by the
 `article_search_vector_trigger`.
 
@@ -242,8 +283,11 @@ SQLAlchemy `after_cursor_execute` hook are the two tools that found all of it.
   OFFSET reads every row it skips. The old pager linked to the last page, and
   scrapers fetched `/page/306752` and similar 1,314 times in a day at 80 s
   each, which also flushed everyone's data out of cache.
-- **Web queries time out after 15 s** (`PGOPTIONS` on the app service). The
-  harvest is not limited.
+- **Web queries time out after 15 s** (`config.py` passes `statement_timeout`
+  in `connect_args`; `WEB_STATEMENT_TIMEOUT_MS` overrides it). Processes that
+  set `ARXIVER_HARVEST=1` (the harvest, `ops/digest.py`) are not limited.
+  Oracle's compose file also sets `PGOPTIONS` on the app service, which
+  `ops/digest.py` removes for itself.
 - **Listings load plain dicts** (`listing.papers`), with the first 8 authors
   plus any followed ones. Don't loop over `article.authors`: some papers have
   3,273.
@@ -253,20 +297,26 @@ SQLAlchemy `after_cursor_execute` hook are the two tools that found all of it.
   cache them for a year. Files under `/vendor/` need a version in the path.
 - **Settings live in `ops/tune-postgres.sql`.** Postgres was on stock defaults;
   `random_page_cost` was 4, a spinning-disk value that costs index scans ~4x
-  too high on this SSD-backed host.
+  too high on an SSD-backed host. That file is `ALTER SYSTEM` and was applied
+  on oracle only: lithium's shared server is lab-infra's and was on stock
+  defaults at the move (2026-12-18).
 - **`pool_pre_ping` is on.** Without it a Postgres restart leaves dead
   connections in the pool and the next requests 500.
 
 Dropping a column marks it dropped but does not return its bytes; the ~5.75 GB
 the three removed tsvector columns occupy in already-written rows needs a table
-rewrite, and with the host at 84% disk there isn't room for `VACUUM FULL` on a
-26 GB database. New rows are smaller and three fewer triggers fire per insert.
+rewrite, and with oracle at 84% disk there wasn't room for `VACUUM FULL` on a
+26 GB database. The move to lithium did that rewrite as a side effect: pg_dump
+copies only live columns and rows, so the restored database is 15 GB and
+`article` has no dropped columns. New rows are smaller and three fewer triggers fire per insert.
 
-Connection: `postgresql://arxiver:arxiver@db/arxiver` (within Docker network)
+Connection: `DATABASE_URL` in lithium's `arxiver-db.env` (host `postgres`);
+locally `postgresql://arxiver:arxiver@db/arxiver` within the compose network.
 
 ## External Access
 
-Intended to be served via Cloudflare Zero Trust tunnel at arxiver.lazybrains.com.
+https://arxiver.lazybrains.com through the Cloudflare tunnel on slab-lithium
+(see Production). Only `/login/google` is behind Cloudflare Access.
 
 ## Origin
 

@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["ARXIVER_HARVEST"] = "1"   # an ops tool: no web statement timeout
+os.environ.pop("PGOPTIONS", None)     # oracle's compose set the 15 s timeout here instead
 
 from sqlalchemy import text
 

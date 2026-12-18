@@ -31,3 +31,16 @@
 - 2026-12-14: oracle's arxiver-cron restarted 09:18Z while the switch waits on maestro-admin, so the
   live site keeps harvesting. At switch time: ops/check-public.sh, then ops/digest.py on both and
   compare "edits" (carry over any account/feed change), then stop oracle's containers, keep the volume.
+- 2026-12-18: Move finished. arxiver.lazybrains.com has been served from lithium since 2026-12-17
+  06:25Z (route switched by maestro-admin, yap #3344). One account (id 57) was created on oracle
+  after the final dump; copied to lithium (no id/email/nickname clash; user_id_seq set to 57), so
+  user, feed, subscription, likes and keyword tables now match. ops/check-public.sh: all 10
+  checks pass through Cloudflare, including the probe found in lithium's log and a magic-link
+  send. Oracle's arxiver, arxiver-cron and arxiver-db are stopped with restart policy "no";
+  the arxiver_pgdata volume and this repo are kept until Dave frees them. Undo: on oracle,
+  docker update --restart=unless-stopped arxiver arxiver-cron arxiver-db && docker compose
+  start, and point the route back to localhost:7854. Removed the 03:00 curl .../update line
+  from dave's crontab on oracle (backup in tmp/crontab.bak-20261218). ops/digest.py drops
+  PGOPTIONS, which oracle's compose used for the 15 s web timeout and which made its count(*)
+  time out. Lithium's database is 15 GB (26 GB on oracle): the restore left the dropped
+  tsvector columns and the bloat behind.
