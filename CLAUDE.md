@@ -42,9 +42,16 @@ owns the platform; this repo owns the app. Cloudflare tunnel route:
   oracle's dump there; `ops/check-public.sh` checks the public site end to end
   (healthz probe found in lithium's log, pages, `/login/google` -> Access, a
   magic-link send to Resend's test address).
-- **Oracle's copy**: containers `arxiver`, `arxiver-cron`, `arxiver-db`
-  stopped on 2026-12-18 with restart policy `no`; the `arxiver_pgdata` volume
-  and this repo are kept until Dave frees them.
+- **Backups**: lab-infra dumps the database nightly
+  (`/srv/lab/backups/big/arxiver.dump`), and restic keeps it on the NAS and in
+  S3 (versioned; overwritten or deleted objects kept 30 days). So up to 24 h of
+  edits can be lost. arxivapps can't read `/srv/lab/backups`: to recover, ask
+  `dave/lab-infra` on yap to put a dump in `~/arxiver-restore/arxiver.dump`,
+  then `sudo -n lab-app restore arxiver` (it saves the current database to
+  `/srv/lab/backups/pre-restore/` first).
+- **No copy on oracle**: Dave had oracle's containers, the `arxiver_pgdata`
+  volume and the images removed on 2026-12-18 (27 GB). Lithium's backups are
+  the only recovery path; this repo on oracle is just a working copy.
 
 ## Development (local, the repo's compose file)
 

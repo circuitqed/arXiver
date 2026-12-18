@@ -37,10 +37,16 @@
   user, feed, subscription, likes and keyword tables now match. ops/check-public.sh: all 10
   checks pass through Cloudflare, including the probe found in lithium's log and a magic-link
   send. Oracle's arxiver, arxiver-cron and arxiver-db are stopped with restart policy "no";
-  the arxiver_pgdata volume and this repo are kept until Dave frees them. Undo: on oracle,
-  docker update --restart=unless-stopped arxiver arxiver-cron arxiver-db && docker compose
-  start, and point the route back to localhost:7854. Removed the 03:00 curl .../update line
+  the arxiver_pgdata volume and this repo are kept until Dave frees them. Undo (no longer
+  possible, see the next entry): on oracle, docker update --restart=unless-stopped arxiver
+  arxiver-cron arxiver-db && docker compose start, and point the route back to localhost:7854. Removed the 03:00 curl .../update line
   from dave's crontab on oracle (backup in tmp/crontab.bak-20261218). ops/digest.py drops
   PGOPTIONS, which oracle's compose used for the 15 s web timeout and which made its count(*)
   time out. Lithium's database is 15 GB (26 GB on oracle): the restore left the dropped
   tsvector columns and the bloat behind.
+- 2026-12-18: Oracle's copy deleted (Dave's decision, done by Maestro's orchestrator): containers
+  arxiver, arxiver-cron, arxiver-db, the arxiver_pgdata volume and both images, 27 GB. Before
+  that, lithium's editable tables were confirmed identical to oracle's, and lithium's
+  /srv/lab/backups/big/arxiver.dump (Dec 17) passed its checksum. Restarting oracle's containers
+  no longer works. Recovery is from lithium's nightly dump (restic: NAS and versioned S3, 30
+  days), through dave/lab-infra and `sudo -n lab-app restore arxiver`; see CLAUDE.md, Production.
